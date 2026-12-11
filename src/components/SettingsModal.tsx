@@ -555,7 +555,7 @@ export function SettingsModal({
                   Live Chat Language Translation
                 </span>
                 <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                  Automatically converts both incoming and outgoing messages into your chosen language.
+                  100% free built-in translator (no Gemini API key needed). Converts both incoming and outgoing messages.
                 </p>
               </div>
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">

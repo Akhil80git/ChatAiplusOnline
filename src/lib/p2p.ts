@@ -1,6 +1,7 @@
 import mqtt, { type MqttClient } from 'mqtt';
 import type { OnlinePeer, TranslationMode } from '../types';
 import { normalizeProfileId } from './storage';
+import { translateFree } from './freeTranslator';
 
 const MQTT_BROKER_URL = 'wss://broker.hivemq.com:8884/mqtt';
 const TOPIC_ROOT = 'noor/mesh/47967ac75fb9';
@@ -281,32 +282,9 @@ export async function registerProfileName(
 export async function translateMessageText(
   text: string,
   targetMode: TranslationMode,
-  apiKey: string
+  _apiKey?: string
 ): Promise<{ text: string; translated: boolean; error?: string }> {
-  if (!text.trim() || targetMode === 'off') {
-    return { text, translated: false };
-  }
-
-  try {
-    const res = await fetch('/api/translate', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(apiKey ? { 'x-gemini-api-key': apiKey } : {}),
-      },
-      body: JSON.stringify({ text, targetMode }),
-    });
-    const data = (await res.json()) as { translatedText?: string; error?: string };
-    if (!res.ok || !data.translatedText) {
-      return { text, translated: false, error: data.error };
-    }
-    return {
-      text: data.translatedText,
-      translated: data.translatedText.trim() !== text.trim(),
-    };
-  } catch {
-    return { text, translated: false, error: 'Translation network error' };
-  }
+  return translateFree(text, targetMode);
 }
 
 interface CreateP2PSessionOptions {

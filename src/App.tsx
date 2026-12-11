@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeft,
+  Check,
   KeyRound,
-  Menu,
+  Languages,
   MessageSquare,
   Moon,
   MoreVertical,
@@ -40,6 +42,7 @@ import {
   getStoredChatBgTheme,
   getStoredChatTextSize,
   getStoredChatTextStyle,
+  getStoredChatTranslationOverrides,
   getStoredCompanions,
   getStoredMessages,
   getStoredTheme,
@@ -48,6 +51,7 @@ import {
   normalizeProfileId,
   removeStoredMessages,
   rotateLocalPeerId,
+  saveStoredChatTranslationOverrides,
   saveStoredCompanions,
   saveStoredMessages,
   setStoredActiveCompanionId,
@@ -102,6 +106,8 @@ const STARTER_CHIPS: Record<'hinglish' | 'hindi' | 'english', string[]> = {
   ],
 };
 
+type MobileView = 'list' | 'chat';
+
 export default function App() {
   const [theme, setTheme] = useState<ThemeMode>(() => getStoredTheme());
   const [chatBgTheme, setChatBgTheme] = useState<ChatBgTheme>(() => getStoredChatBgTheme());
@@ -110,6 +116,9 @@ export default function App() {
   const [translationMode, setTranslationMode] = useState<TranslationMode>(() =>
     getStoredTranslationMode()
   );
+  const [chatTranslationOverrides, setChatTranslationOverrides] = useState<
+    Record<string, TranslationMode>
+  >(() => getStoredChatTranslationOverrides());
   const [apiKey, setApiKey] = useState<string>(() => getStoredApiKey());
   const [activeModel, setActiveModel] = useState<string>(() => getStoredActiveModel());
   const [userName, setUserName] = useState<string>(() => getStoredUserName());
@@ -131,11 +140,19 @@ export default function App() {
       return initial;
     }
   );
+  const [unreadCounts, setUnreadCounts] = useState<Record<string, number>>({});
+
+  // WhatsApp-style mobile navigation state ('list' = full-width chats screen, 'chat' = conversation)
+  const [mobileView, setMobileView] = useState<MobileView>('list');
+  const [swipeOffsetX, setSwipeOffsetX] = useState(0);
+  const [isSwipingBack, setIsSwipingBack] = useState(false);
 
   const [sidebarTab, setSidebarTab] = useState<'chats' | 'online'>('chats');
+  const [chatsSearch, setChatsSearch] = useState('');
   const [onlinePeers, setOnlinePeers] = useState<OnlinePeer[]>([]);
   const [directoryPeers, setDirectoryPeers] = useState<OnlinePeer[]>([]);
   const [onlineSearch, setOnlineSearch] = useState('');
+
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
   const [profileNameInput, setProfileNameInput] = useState('');
   const [profileNameCheck, setProfileNameCheck] = useState<{
@@ -143,6 +160,7 @@ export default function App() {
     text?: string;
   }>({ status: 'idle' });
   const [isSavingProfile, setIsSavingProfile] = useState(false);
+
   const [showOnboarding, setShowOnboarding] = useState<boolean>(() => !getStoredUserName().trim());
   const [onboardingName, setOnboardingName] = useState('');
   const [onboardingCheck, setOnboardingCheck] = useState<{
@@ -163,7 +181,6 @@ export default function App() {
   const [input, setInput] = useState('');
   const [isStreaming, setIsStreaming] = useState(false);
   const [isTranslatingOutgoing, setIsTranslatingOutgoing] = useState(false);
-  const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isCompanionModalOpen, setIsCompanionModalOpen] = useState(false);
   const [editingCompanion, setEditingCompanion] = useState<Companion | null>(null);
@@ -176,8 +193,18 @@ export default function App() {
   const p2pRef = useRef<P2PMeshSession | null>(null);
 
   const translationModeRef = useRef(translationMode);
-  const apiKeyRef = useRef(apiKey);
+  const chatTranslationOverridesRef = useRef(chatTranslationOverrides);
   const companionsRef = useRef(companions);
+  const activeChatIdRef = useRef('');
+  const mobileViewRef = useRef<MobileView>(mobileView);
+
+  // Touch gesture tracking for swipe-right to go back on mobile
+  const swipeStartRef = useRef<{
+    x: number;
+    y: number;
+    active: boolean;
+    lockedHorizontal: boolean;
+  }>({ x: 0, y: 0, active: false, lockedHorizontal: false });
 
   useEffect(() => {
     translationModeRef.current = translationMode;
@@ -185,12 +212,17 @@ export default function App() {
   }, [translationMode]);
 
   useEffect(() => {
-    apiKeyRef.current = apiKey;
-  }, [apiKey]);
+    chatTranslationOverridesRef.current = chatTranslationOverrides;
+    saveStoredChatTranslationOverrides(chatTranslationOverrides);
+  }, [chatTranslationOverrides]);
 
   useEffect(() => {
     companionsRef.current = companions;
   }, [companions]);
+
+  useEffect(() => {
+    mobileViewRef.current = mobileView;
+  }, [mobileView]);
 
   const activeCompanion: Companion = useMemo(() => {
     if (draftPeer) {
@@ -213,6 +245,10 @@ export default function App() {
     }
     return companions.find((c) => c.id === activeCompanionId) || companions[0];
   }, [companions, activeCompanionId, draftPeer]);
+
+  useEffect(() => {
+    activeChatIdRef.current = activeCompanion.id;
+  }, [activeCompanion.id]);
 
   const currentMessages = messagesByCompanion[activeCompanion.id] || [];
 
@@ -237,6 +273,103 @@ export default function App() {
   useEffect(() => {
     setStoredChatTextStyle(chatTextStyle);
   }, [chatTextStyle]);
+
+  // Native mobile browser history / system back button & gesture integration
+  useEffect(() => {
+    const currentState = window.history.state as { mobileView?: MobileView; modal?: string } | null;
+    if (!currentState?.mobileView) {
+      window.history.replaceState({ mobileView: 'list' }, '');
+    }
+
+    const handlePopState = (event: PopStateEvent) => {
+      const nextState = (event.state || {}) as { mobileView?: MobileView; modal?: string };
+
+      if (!nextState.modal) {
+        setIsSettingsOpen(false);
+        setIsProfileModalOpen(false);
+        setIsCompanionModalOpen(false);
+        setIsChatMenuOpen(false);
+      }
+
+      setSwipeOffsetX(0);
+      setIsSwipingBack(false);
+      setMobileView(nextState.mobileView === 'chat' ? 'chat' : 'list');
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  const pendingBackAfterModalRef = useRef(false);
+
+  const enterMobileChatView = useCallback((chatId: string) => {
+    setSwipeOffsetX(0);
+    setIsSwipingBack(false);
+    setMobileView('chat');
+    setUnreadCounts((prev) => {
+      if (!prev[chatId]) return prev;
+      const next = { ...prev };
+      delete next[chatId];
+      return next;
+    });
+
+    if (window.innerWidth < 1024) {
+      const cur = window.history.state as { mobileView?: MobileView } | null;
+      if (cur?.mobileView !== 'chat') {
+        window.history.pushState({ mobileView: 'chat', chatId }, '');
+      } else {
+        window.history.replaceState({ mobileView: 'chat', chatId }, '');
+      }
+    }
+  }, []);
+
+  const triggerBackToList = useCallback(() => {
+    setIsChatMenuOpen(false);
+    setConfirmClearChat(false);
+    setSwipeOffsetX(0);
+    setIsSwipingBack(false);
+
+    const cur = window.history.state as { mobileView?: MobileView; modal?: string } | null;
+    if (cur?.mobileView === 'chat' || cur?.modal) {
+      window.history.back();
+    } else {
+      setMobileView('list');
+    }
+  }, []);
+
+  const openModalWithHistory = useCallback(
+    (modalName: 'settings' | 'profile' | 'companion') => {
+      if (window.innerWidth >= 1024) return;
+      const cur = window.history.state as { mobileView?: MobileView; modal?: string } | null;
+      if (cur?.modal !== modalName) {
+        window.history.pushState(
+          { mobileView: mobileViewRef.current, modal: modalName },
+          ''
+        );
+      }
+    },
+    []
+  );
+
+  const closeModalCleanly = useCallback(
+    (modalName: 'settings' | 'profile' | 'companion', closeFn: () => void) => {
+      closeFn();
+      const shouldAlsoBack = pendingBackAfterModalRef.current;
+      pendingBackAfterModalRef.current = false;
+
+      const cur = window.history.state as { mobileView?: MobileView; modal?: string } | null;
+      if (cur?.modal === modalName) {
+        if (shouldAlsoBack && cur.mobileView === 'chat') {
+          window.history.go(-2);
+        } else {
+          window.history.back();
+        }
+      } else if (shouldAlsoBack && mobileViewRef.current === 'chat') {
+        triggerBackToList();
+      }
+    },
+    [triggerBackToList]
+  );
 
   const upsertP2PCompanion = useCallback((peerUserId: string, peerName: string): Companion => {
     const cleanPeerId = normalizeProfileId(peerUserId || peerName);
@@ -279,11 +412,12 @@ export default function App() {
   const handleIncomingP2PPacket = useCallback(
     async (packet: P2PChatPacket) => {
       const sender = upsertP2PCompanion(packet.fromUserId, packet.fromName);
-      const mode = translationModeRef.current;
+      const mode =
+        chatTranslationOverridesRef.current[sender.id] ?? translationModeRef.current;
       let displayText = packet.text;
 
       if (mode !== 'off') {
-        const result = await translateMessageText(packet.text, mode, apiKeyRef.current);
+        const result = await translateMessageText(packet.text, mode);
         displayText = result.text;
       }
 
@@ -295,15 +429,29 @@ export default function App() {
         timestamp: packet.timestamp || Date.now(),
       };
 
+      let addedNew = false;
       setMessagesByCompanion((prev) => {
         const existingMsgs = prev[sender.id] || [];
         if (existingMsgs.some((m) => m.id === incomingMsg.id)) {
           return prev;
         }
+        addedNew = true;
         const nextMsgs = [...existingMsgs, incomingMsg];
         saveStoredMessages(sender.id, nextMsgs);
         return { ...prev, [sender.id]: nextMsgs };
       });
+
+      // Track unread badge if user is on mobile list screen or looking at a different chat
+      const isViewingThisChatNow =
+        activeChatIdRef.current === sender.id &&
+        (window.innerWidth >= 1024 || mobileViewRef.current === 'chat');
+
+      if (!isViewingThisChatNow) {
+        setUnreadCounts((prev) => ({
+          ...prev,
+          [sender.id]: (prev[sender.id] || 0) + (addedNew ? 1 : 0) || 1,
+        }));
+      }
     },
     [upsertP2PCompanion]
   );
@@ -364,7 +512,7 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [isProfileModalOpen, profileNameInput, userName, clientId]);
 
-  // Connect global directory immediately on mount so name checks work even before onboarding
+  // Connect global directory immediately on mount
   useEffect(() => {
     ensureGlobalDirectoryConnected();
   }, []);
@@ -473,7 +621,7 @@ export default function App() {
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [currentMessages.length, isStreaming, activeCompanion.id]);
+  }, [currentMessages.length, isStreaming, activeCompanion.id, mobileView]);
 
   useEffect(() => {
     setConfirmClearChat(false);
@@ -534,7 +682,7 @@ export default function App() {
     if (normalizeProfileId(trimmed) === normalizeProfileId(userName)) {
       setUserName(trimmed);
       setStoredUserName(trimmed);
-      setIsProfileModalOpen(false);
+      closeModalCleanly('profile', () => setIsProfileModalOpen(false));
       return;
     }
     setIsSavingProfile(true);
@@ -547,7 +695,7 @@ export default function App() {
       });
       return;
     }
-    setIsProfileModalOpen(false);
+    closeModalCleanly('profile', () => setIsProfileModalOpen(false));
   };
 
   const handleCompleteOnboarding = async (e: React.FormEvent) => {
@@ -566,16 +714,14 @@ export default function App() {
     }
     setShowOnboarding(false);
     setSidebarTab('online');
-    if (window.innerWidth < 1024) {
-      setIsSidebarOpen(true);
-    }
+    setMobileView('list');
   };
 
   const handleSwitchCompanion = (id: string) => {
     setDraftPeer(null);
     setActiveCompanionId(id);
     setStoredActiveCompanionId(id);
-    setIsSidebarOpen(false);
+    enterMobileChatView(id);
   };
 
   const handleOpenOnlinePeer = (peer: OnlinePeer) => {
@@ -588,10 +734,12 @@ export default function App() {
       setDraftPeer(null);
       setActiveCompanionId(existing.id);
       setStoredActiveCompanionId(existing.id);
+      enterMobileChatView(existing.id);
     } else {
-      setDraftPeer({ ...peer, peerId: peerUserId, userId: peerUserId });
+      const nextPeer = { ...peer, peerId: peerUserId, userId: peerUserId };
+      setDraftPeer(nextPeer);
+      enterMobileChatView(`p2p-${peerUserId}`);
     }
-    setIsSidebarOpen(false);
   };
 
   const handleSaveCompanion = (
@@ -623,7 +771,7 @@ export default function App() {
       saveStoredMessages(created.id, initialMsgs);
       setActiveCompanionId(created.id);
       setStoredActiveCompanionId(created.id);
-      setIsSidebarOpen(false);
+      enterMobileChatView(created.id);
     }
   };
 
@@ -641,6 +789,9 @@ export default function App() {
     if (activeCompanionId === id && updated[0]) {
       setActiveCompanionId(updated[0].id);
       setStoredActiveCompanionId(updated[0].id);
+    }
+    if (mobileView === 'chat') {
+      pendingBackAfterModalRef.current = true;
     }
   };
 
@@ -671,12 +822,16 @@ export default function App() {
       textareaRef.current.style.height = 'auto';
     }
 
+    const chatId = activeCompanion.id;
+    const activeMode =
+      chatTranslationOverridesRef.current[chatId] ?? translationModeRef.current;
+
     let outgoingText = raw;
     let originalText: string | undefined;
 
-    if (translationMode !== 'off') {
+    if (activeMode !== 'off') {
       setIsTranslatingOutgoing(true);
-      const result = await translateMessageText(raw, translationMode, apiKey);
+      const result = await translateMessageText(raw, activeMode);
       setIsTranslatingOutgoing(false);
       if (result.translated) {
         outgoingText = result.text;
@@ -759,11 +914,11 @@ export default function App() {
     saveStoredMessages(companionId, nextWithUser);
 
     const effectiveLanguageStyle =
-      translationMode === 'hindi'
+      activeMode === 'hindi'
         ? 'hindi'
-        : translationMode === 'english'
+        : activeMode === 'english'
           ? 'english'
-          : translationMode === 'hinglish'
+          : activeMode === 'hinglish'
             ? 'hinglish'
             : activeCompanion.languageStyle;
 
@@ -855,8 +1010,8 @@ export default function App() {
 
       if (accumulatedText.trim()) {
         let finalReply = accumulatedText.trim();
-        if (translationMode !== 'off') {
-          const tr = await translateMessageText(finalReply, translationMode, apiKey);
+        if (activeMode !== 'off') {
+          const tr = await translateMessageText(finalReply, activeMode);
           finalReply = tr.text;
         }
         const finalMsgs: ChatMessage[] = [
@@ -921,6 +1076,61 @@ export default function App() {
     el.style.height = `${Math.min(el.scrollHeight, 144)}px`;
   };
 
+  // Finger edge-swipe right on mobile chat screen to return to main Chats list (WhatsApp gesture)
+  const handleChatTouchStart = (e: React.TouchEvent<HTMLElement>) => {
+    if (window.innerWidth >= 1024 || mobileView !== 'chat') return;
+    const touch = e.touches[0];
+    if (!touch) return;
+    // Trigger edge swipe when starting within left 44px edge (or let inner vertical scroll work freely)
+    if (touch.clientX <= 44) {
+      swipeStartRef.current = {
+        x: touch.clientX,
+        y: touch.clientY,
+        active: true,
+        lockedHorizontal: false,
+      };
+    } else {
+      swipeStartRef.current.active = false;
+    }
+  };
+
+  const handleChatTouchMove = (e: React.TouchEvent<HTMLElement>) => {
+    if (!swipeStartRef.current.active) return;
+    const touch = e.touches[0];
+    if (!touch) return;
+    const dx = touch.clientX - swipeStartRef.current.x;
+    const dy = touch.clientY - swipeStartRef.current.y;
+
+    if (!swipeStartRef.current.lockedHorizontal) {
+      if (Math.abs(dy) > 18 && Math.abs(dy) > Math.abs(dx)) {
+        swipeStartRef.current.active = false;
+        setSwipeOffsetX(0);
+        setIsSwipingBack(false);
+        return;
+      }
+      if (dx > 12) {
+        swipeStartRef.current.lockedHorizontal = true;
+        setIsSwipingBack(true);
+      }
+    }
+
+    if (swipeStartRef.current.lockedHorizontal) {
+      setSwipeOffsetX(Math.max(0, dx));
+    }
+  };
+
+  const handleChatTouchEnd = () => {
+    if (!swipeStartRef.current.active) return;
+    const shouldGoBack = swipeStartRef.current.lockedHorizontal && swipeOffsetX > 76;
+    swipeStartRef.current.active = false;
+    swipeStartRef.current.lockedHorizontal = false;
+    setIsSwipingBack(false);
+    setSwipeOffsetX(0);
+    if (shouldGoBack) {
+      triggerBackToList();
+    }
+  };
+
   const isP2PChat = activeCompanion.kind === 'p2p';
   const isPeerCurrentlyOnline =
     isP2PChat &&
@@ -941,6 +1151,22 @@ export default function App() {
   const activeTextStyleClass =
     CHAT_TEXT_STYLES.find((s) => s.id === chatTextStyle)?.className || 'font-sans';
 
+  const filteredChats = useMemo(() => {
+    const q = chatsSearch.trim().toLowerCase();
+    const sorted = [...companions].sort((a, b) => {
+      const msgsA = messagesByCompanion[a.id] || [];
+      const msgsB = messagesByCompanion[b.id] || [];
+      const tsA = msgsA[msgsA.length - 1]?.timestamp ?? a.createdAt;
+      const tsB = msgsB[msgsB.length - 1]?.timestamp ?? b.createdAt;
+      return tsB - tsA;
+    });
+    if (!q) return sorted;
+    return sorted.filter((c) => {
+      const last = messagesByCompanion[c.id]?.slice(-1)[0]?.text || '';
+      return c.name.toLowerCase().includes(q) || last.toLowerCase().includes(q);
+    });
+  }, [companions, messagesByCompanion, chatsSearch]);
+
   const visibleOnlineDirectory = useMemo(() => {
     const q = onlineSearch.trim().toLowerCase();
     if (!q) {
@@ -954,83 +1180,82 @@ export default function App() {
     );
   }, [onlineSearch, onlinePeers, directoryPeers]);
 
+  const activeChatTranslationMode =
+    chatTranslationOverrides[activeCompanion.id] ?? translationMode;
+
   const placeholderModeHint =
-    translationMode === 'hindi'
+    activeChatTranslationMode === 'hindi'
       ? ' (Hindi)'
-      : translationMode === 'english'
+      : activeChatTranslationMode === 'english'
         ? ' (English)'
-        : translationMode === 'hinglish'
+        : activeChatTranslationMode === 'hinglish'
           ? ' (Hinglish)'
           : '';
 
-  return (
-    <div className="flex h-dvh w-full overflow-hidden bg-slate-50 text-slate-900 dark:bg-[#0B0F14] dark:text-slate-100">
-      {/* Mobile Sidebar Backdrop */}
-      {isSidebarOpen && (
-        <div
-          className="fixed inset-0 z-30 bg-slate-950/40 backdrop-blur-xs lg:hidden"
-          onClick={() => setIsSidebarOpen(false)}
-          aria-hidden="true"
-        />
-      )}
+  const totalUnread = useMemo(
+    () => Object.values(unreadCounts).reduce((sum, n) => sum + n, 0),
+    [unreadCounts]
+  );
 
-      {/* Left Vertical Sidebar */}
-      <aside
-        className={`fixed inset-y-0 left-0 z-40 flex w-80 shrink-0 flex-col border-r border-slate-200 bg-white transition-transform duration-200 lg:static lg:translate-x-0 dark:border-slate-800 dark:bg-[#121821] ${
-          isSidebarOpen ? 'translate-x-0' : '-translate-x-full'
-        }`}
-      >
-        {/* Sidebar Header: User's Profile */}
-        <div className="flex h-16 items-center justify-between gap-2 border-b border-slate-200 px-4 dark:border-slate-800">
+  return (
+    <div className="relative flex h-dvh w-full overflow-hidden bg-slate-50 text-slate-900 dark:bg-[#0B0F14] dark:text-slate-100">
+      {/* Main Chats & Directory Screen (Full-Width Home Screen on Mobile, Left Pane on Desktop) */}
+      <aside className="fixed inset-0 z-10 flex w-full flex-col bg-white lg:static lg:w-96 lg:shrink-0 lg:border-r lg:border-slate-200 dark:bg-[#121821] lg:dark:border-slate-800">
+        {/* Top App Bar: User's Profile + Quick Actions */}
+        <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-slate-200/80 px-4 dark:border-slate-800">
           <button
             type="button"
             onClick={() => {
               setProfileNameInput(userName);
               setIsProfileModalOpen(true);
+              openModalWithHistory('profile');
             }}
             className="flex min-w-0 items-center gap-2.5 rounded-xl py-1 pr-2 text-left transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/50"
             title="Edit your profile"
           >
             <Avatar name={userName || 'You'} size="sm" />
             <div className="min-w-0">
-              <div className="truncate font-display text-sm font-bold tracking-tight text-slate-900 dark:text-slate-100">
+              <div className="truncate font-display text-[15px] font-bold tracking-tight text-slate-900 dark:text-slate-100">
                 {userName.trim() || 'Your Profile'}
               </div>
-              <div className="text-[11px] text-teal-700 dark:text-teal-400">
+              <div className="text-[11px] leading-tight text-teal-700 dark:text-teal-400">
                 {userName.trim() ? 'Online' : 'Tap to set name'}
               </div>
             </div>
           </button>
-          <div className="flex shrink-0 items-center gap-1.5">
+
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')}
+              className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+              aria-label="Toggle light or dark theme"
+            >
+              {theme === 'light' ? <Moon className="h-[18px] w-[18px]" /> : <Sun className="h-[18px] w-[18px]" />}
+            </button>
+
             <button
               type="button"
               onClick={() => {
                 setEditingCompanion(null);
                 setIsCompanionModalOpen(true);
+                openModalWithHistory('companion');
               }}
               className="inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-xl bg-teal-700 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500"
             >
               <Plus className="h-3.5 w-3.5" />
-              New Person
-            </button>
-            <button
-              type="button"
-              onClick={() => setIsSidebarOpen(false)}
-              className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 lg:hidden dark:text-slate-400 dark:hover:bg-slate-800"
-              aria-label="Close sidebar"
-            >
-              <X className="h-5 w-5" />
+              New Chat
             </button>
           </div>
-        </div>
+        </header>
 
-        {/* Vertical Sidebar Switch: Chats vs Online */}
-        <div className="border-b border-slate-200 p-2.5 dark:border-slate-800">
+        {/* Desktop Switch Tabs (Mobile uses Thumb-Zone Bottom Tab Bar below) */}
+        <div className="hidden border-b border-slate-200/80 px-3 py-2 lg:block dark:border-slate-800">
           <div className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1 dark:bg-slate-900">
             <button
               type="button"
               onClick={() => setSidebarTab('chats')}
-              className={`flex min-h-[40px] items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-xs font-medium transition-colors ${
+              className={`flex min-h-[38px] items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-xs font-medium transition-colors ${
                 sidebarTab === 'chats'
                   ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-100'
                   : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
@@ -1045,7 +1270,7 @@ export default function App() {
                 setSidebarTab('online');
                 void p2pRef.current?.refreshPeers();
               }}
-              className={`flex min-h-[40px] items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-xs font-medium transition-colors ${
+              className={`flex min-h-[38px] items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-xs font-medium transition-colors ${
                 sidebarTab === 'online'
                   ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-100'
                   : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
@@ -1057,73 +1282,135 @@ export default function App() {
           </div>
         </div>
 
-        {/* Tab 1: Main Chats List */}
-        {sidebarTab === 'chats' ? (
-          <div className="chat-scroll flex-1 space-y-1 overflow-y-auto p-3">
-            {companions.map((person) => {
-              const isSelected = !draftPeer && person.id === activeCompanion.id;
-              const msgs = messagesByCompanion[person.id] || [];
-              const lastMsg = msgs[msgs.length - 1];
-              const isPersonP2P = person.kind === 'p2p';
-              const isPersonOnline =
-                isPersonP2P &&
-                onlinePeers.some((p) => (p.userId || p.peerId) === person.peerId);
-              const subFallback = isPersonP2P
-                ? isPersonOnline
-                  ? 'Online · Direct chat'
-                  : 'Direct chat'
-                : `${person.gender === 'female' ? 'Girl' : 'Boy'} · ${person.vibe}`;
-
-              return (
-                <button
-                  key={person.id}
-                  type="button"
-                  onClick={() => handleSwitchCompanion(person.id)}
-                  className={`flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left transition-colors ${
-                    isSelected
-                      ? 'bg-slate-100 dark:bg-slate-800/80'
-                      : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
-                  }`}
-                >
-                  <Avatar src={person.avatarUrl} name={person.name} size="md" />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-baseline justify-between gap-2">
-                      <span className="truncate font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
-                        {person.name}
-                      </span>
-                      {lastMsg && (
-                        <span className="tabular-nums shrink-0 text-[11px] text-slate-400 dark:text-slate-500">
-                          {formatTime(lastMsg.timestamp)}
-                        </span>
-                      )}
-                    </div>
-                    <p className="mt-0.5 truncate text-xs text-slate-500 dark:text-slate-400">
-                      {lastMsg ? lastMsg.text : subFallback}
-                    </p>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        ) : (
-          /* Tab 2: Online Users Directory (P2P) */
-          <div className="chat-scroll flex-1 space-y-3 overflow-y-auto p-3">
-            {/* Search Online Users */}
-            <div className="relative">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+        {/* Search Bar */}
+        <div className="px-3.5 pt-2.5 pb-1.5">
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            {sidebarTab === 'chats' ? (
+              <input
+                type="text"
+                value={chatsSearch}
+                onChange={(e) => setChatsSearch(e.target.value)}
+                placeholder="Search chats..."
+                className="h-10 w-full rounded-full border border-slate-200/80 bg-slate-100/80 pl-9.5 pr-4 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:bg-white focus:outline-none dark:border-slate-800 dark:bg-slate-900/70 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:bg-slate-900"
+              />
+            ) : (
               <input
                 type="text"
                 value={onlineSearch}
                 onChange={(e) => setOnlineSearch(e.target.value)}
-                placeholder="Search online people..."
-                className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50 pl-8.5 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-100"
+                placeholder="Search online people by name..."
+                className="h-10 w-full rounded-full border border-slate-200/80 bg-slate-100/80 pl-9.5 pr-4 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:bg-white focus:outline-none dark:border-slate-800 dark:bg-slate-900/70 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:bg-slate-900"
               />
-            </div>
+            )}
+          </div>
+        </div>
 
-            {/* Online Peers List */}
+        {/* Main Scrollable List: Chats OR Online Directory */}
+        {sidebarTab === 'chats' ? (
+          <div className="chat-scroll flex-1 overflow-y-auto px-2 pb-2">
+            {filteredChats.length === 0 ? (
+              <div className="px-4 py-10 text-center">
+                <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
+                  No chats match "{chatsSearch}"
+                </p>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                  Switch to Online tab to find people live.
+                </p>
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                {filteredChats.map((person) => {
+                  const isSelectedOnDesktop =
+                    !draftPeer && person.id === activeCompanion.id;
+                  const msgs = messagesByCompanion[person.id] || [];
+                  const lastMsg = msgs[msgs.length - 1];
+                  const isPersonP2P = person.kind === 'p2p';
+                  const isPersonOnline =
+                    isPersonP2P &&
+                    onlinePeers.some((p) => (p.userId || p.peerId) === person.peerId);
+                  const unread = unreadCounts[person.id] || 0;
+
+                  const subFallback = isPersonP2P
+                    ? isPersonOnline
+                      ? 'Online · Direct chat'
+                      : 'Direct chat'
+                    : `${person.gender === 'female' ? 'Girl' : 'Boy'} · ${person.vibe}`;
+
+                  const previewText = lastMsg
+                    ? lastMsg.role === 'user'
+                      ? `You: ${lastMsg.text}`
+                      : lastMsg.text
+                    : subFallback;
+
+                  return (
+                    <button
+                      key={person.id}
+                      type="button"
+                      onClick={() => handleSwitchCompanion(person.id)}
+                      className={`flex min-h-[70px] w-full items-center gap-3.5 rounded-xl px-3 py-2.5 text-left transition-colors active:bg-slate-100 dark:active:bg-slate-800/80 ${
+                        isSelectedOnDesktop
+                          ? 'lg:bg-slate-100 lg:dark:bg-slate-800/80 hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                          : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                      }`}
+                    >
+                      <div className="relative shrink-0">
+                        <Avatar src={person.avatarUrl} name={person.name} size="md" />
+                        {isPersonOnline && (
+                          <span
+                            className="absolute right-0 bottom-0 h-3 w-3 rounded-full border-2 border-white bg-emerald-500 dark:border-[#121821]"
+                            aria-label="Online"
+                          />
+                        )}
+                      </div>
+
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="truncate font-display text-[15px] font-semibold text-slate-900 dark:text-slate-100">
+                            {person.name}
+                          </span>
+                          {lastMsg && (
+                            <span
+                              className={`tabular-nums shrink-0 text-[11px] ${
+                                unread > 0
+                                  ? 'font-semibold text-teal-700 dark:text-teal-400'
+                                  : 'text-slate-400 dark:text-slate-500'
+                              }`}
+                            >
+                              {formatTime(lastMsg.timestamp)}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="mt-0.5 flex items-center justify-between gap-2">
+                          <p
+                            className={`truncate text-[13px] ${
+                              unread > 0
+                                ? 'font-medium text-slate-800 dark:text-slate-200'
+                                : 'text-slate-500 dark:text-slate-400'
+                            }`}
+                          >
+                            {previewText}
+                          </p>
+                          {unread > 0 && (
+                            <span className="tabular-nums flex h-5 min-w-[20px] shrink-0 items-center justify-center rounded-full bg-teal-600 px-1.5 text-[11px] font-semibold text-white">
+                              {unread}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : (
+          /* Online Users Directory */
+          <div className="chat-scroll flex-1 overflow-y-auto px-2 pb-2">
             {!userName.trim() ? (
-              <div className="px-2 py-6 text-center space-y-2.5">
-                <p className="text-xs text-slate-500 dark:text-slate-400">
+              <div className="px-4 py-10 text-center space-y-3">
+                <p className="text-sm text-slate-500 dark:text-slate-400">
                   Set your profile name to see online users and chat live.
                 </p>
                 <button
@@ -1132,44 +1419,50 @@ export default function App() {
                     setProfileNameInput('');
                     setProfileNameCheck({ status: 'idle' });
                     setIsProfileModalOpen(true);
+                    openModalWithHistory('profile');
                   }}
-                  className="min-h-[38px] rounded-xl bg-teal-700 px-4 text-xs font-medium text-white hover:bg-teal-800 dark:bg-teal-600"
+                  className="min-h-[42px] rounded-xl bg-teal-700 px-4 text-xs font-medium text-white hover:bg-teal-800 dark:bg-teal-600"
                 >
                   Set Your Name
                 </button>
               </div>
             ) : visibleOnlineDirectory.length === 0 ? (
-              <div className="px-2 py-6 text-center space-y-1.5">
-                <p className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                  {onlineSearch ? `No user found matching "${onlineSearch}"` : 'No other users online right now'}
+              <div className="px-4 py-10 text-center space-y-1.5">
+                <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
+                  {onlineSearch
+                    ? `No user found matching "${onlineSearch}"`
+                    : 'No other users online right now'}
                 </p>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Anyone who opens this app and creates a profile will appear here automatically.
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Anyone who opens this app and sets a name appears here automatically.
                 </p>
               </div>
             ) : (
-              <div className="space-y-1">
+              <div className="divide-y divide-slate-100 dark:divide-slate-800/70">
                 {visibleOnlineDirectory.map((peer) => {
-                  const isActivePeer = activeCompanion.peerId === peer.peerId;
                   const peerOnline = peer.isOnline !== false;
                   return (
                     <button
                       key={peer.peerId}
                       type="button"
                       onClick={() => handleOpenOnlinePeer(peer)}
-                      className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors ${
-                        isActivePeer
-                          ? 'bg-slate-100 dark:bg-slate-800/80'
-                          : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
-                      }`}
+                      className="flex min-h-[68px] w-full items-center gap-3.5 rounded-xl px-3 py-2.5 text-left transition-colors hover:bg-slate-50 active:bg-slate-100 dark:hover:bg-slate-800/40 dark:active:bg-slate-800/80"
                     >
-                      <Avatar name={peer.name} size="md" />
+                      <div className="relative shrink-0">
+                        <Avatar name={peer.name} size="md" />
+                        {peerOnline && (
+                          <span
+                            className="absolute right-0 bottom-0 h-3 w-3 rounded-full border-2 border-white bg-emerald-500 dark:border-[#121821]"
+                            aria-label="Online"
+                          />
+                        )}
+                      </div>
                       <div className="min-w-0 flex-1">
-                        <div className="truncate font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
+                        <div className="truncate font-display text-[15px] font-semibold text-slate-900 dark:text-slate-100">
                           {peer.name}
                         </div>
                         <div
-                          className={`text-xs ${
+                          className={`mt-0.5 text-xs ${
                             peerOnline
                               ? 'text-teal-700 dark:text-teal-400'
                               : 'text-slate-500 dark:text-slate-400'
@@ -1186,15 +1479,74 @@ export default function App() {
           </div>
         )}
 
-        {/* Sidebar Footer: Settings & Theme */}
-        <div className="border-t border-slate-200 p-3 space-y-2 dark:border-slate-800">
+        {/* Mobile Thumb-Zone Bottom Tab Bar (Chats · Online · Settings) */}
+        <nav
+          aria-label="Main navigation"
+          className="grid h-14 shrink-0 grid-cols-3 border-t border-slate-200/80 bg-white/95 backdrop-blur-md lg:hidden dark:border-slate-800 dark:bg-[#121821]/95"
+        >
+          <button
+            type="button"
+            onClick={() => setSidebarTab('chats')}
+            className={`relative flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
+              sidebarTab === 'chats'
+                ? 'text-teal-700 dark:text-teal-400'
+                : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+            }`}
+          >
+            <div className="relative">
+              <MessageSquare className="h-5 w-5" />
+              {totalUnread > 0 && (
+                <span className="tabular-nums absolute -top-1.5 -right-2.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-teal-600 px-1 text-[10px] font-semibold text-white">
+                  {totalUnread}
+                </span>
+              )}
+            </div>
+            <span>Chats</span>
+          </button>
+
           <button
             type="button"
             onClick={() => {
-              setIsSidebarOpen(false);
-              setIsSettingsOpen(true);
+              setSidebarTab('online');
+              void p2pRef.current?.refreshPeers();
             }}
-            className="flex min-h-[48px] w-full items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-left transition-colors hover:bg-slate-100 dark:border-slate-700/80 dark:bg-slate-900/60 dark:hover:bg-slate-800"
+            className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
+              sidebarTab === 'online'
+                ? 'text-teal-700 dark:text-teal-400'
+                : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+            }`}
+          >
+            <Radio className="h-5 w-5" />
+            <span className="tabular-nums">Online ({onlinePeers.length})</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setIsSettingsOpen(true);
+              openModalWithHistory('settings');
+            }}
+            className="relative flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium text-slate-500 transition-colors hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200"
+          >
+            <div className="relative">
+              <Settings className="h-5 w-5" />
+              {!apiKey && (
+                <KeyRound className="absolute -top-1 -right-2 h-3 w-3 text-amber-600 dark:text-amber-400" />
+              )}
+            </div>
+            <span>Settings</span>
+          </button>
+        </nav>
+
+        {/* Desktop Sidebar Footer: Settings */}
+        <div className="hidden border-t border-slate-200 p-3 space-y-2 lg:block dark:border-slate-800">
+          <button
+            type="button"
+            onClick={() => {
+              setIsSettingsOpen(true);
+              openModalWithHistory('settings');
+            }}
+            className="flex min-h-[46px] w-full items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-left transition-colors hover:bg-slate-100 dark:border-slate-700/80 dark:bg-slate-900/60 dark:hover:bg-slate-800"
           >
             <div className="flex min-w-0 items-center gap-3">
               <Settings className="h-4 w-4 shrink-0 text-teal-700 dark:text-teal-400" />
@@ -1206,46 +1558,50 @@ export default function App() {
               <KeyRound className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
             )}
           </button>
-
-          <div className="flex items-center justify-between px-1 pt-0.5">
-            <span className="text-xs text-slate-500 dark:text-slate-400">
-              All chats saved locally
-            </span>
-            <button
-              type="button"
-              onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')}
-              className="flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
-              aria-label="Toggle light or dark theme"
-            >
-              {theme === 'light' ? <Moon className="h-4 w-4" /> : <Sun className="h-4 w-4" />}
-            </button>
-          </div>
+          <p className="px-1 text-xs text-slate-500 dark:text-slate-400">
+            All chats saved locally
+          </p>
         </div>
       </aside>
 
-      {/* Main Chat Viewport */}
+      {/* Main Chat Conversation Screen (Slides Full-Width over List on Mobile; Right Pane on Desktop) */}
       <main
-        className={`flex min-w-0 flex-1 flex-col transition-colors duration-200 ${activeBgClass}`}
+        onTouchStart={handleChatTouchStart}
+        onTouchMove={handleChatTouchMove}
+        onTouchEnd={handleChatTouchEnd}
+        onTouchCancel={handleChatTouchEnd}
+        style={
+          mobileView === 'chat' && swipeOffsetX > 0
+            ? { transform: `translate3d(${swipeOffsetX}px, 0, 0)` }
+            : undefined
+        }
+        className={`fixed inset-0 z-20 flex min-w-0 flex-col lg:static lg:flex-1 lg:translate-x-0 ${activeBgClass} ${
+          isSwipingBack ? '' : 'transition-transform duration-200 ease-out'
+        } ${
+          mobileView === 'chat'
+            ? 'translate-x-0 shadow-2xl lg:shadow-none'
+            : 'translate-x-full pointer-events-none lg:pointer-events-auto'
+        }`}
       >
         {/* Chat Header */}
-        <header className="flex h-16 shrink-0 items-center justify-between gap-4 border-b border-slate-200 bg-white px-4 sm:px-6 dark:border-slate-800 dark:bg-[#121821]">
-          <div className="flex min-w-0 items-center gap-3">
+        <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-slate-200/80 bg-white/95 px-2.5 backdrop-blur-md sm:px-5 dark:border-slate-800 dark:bg-[#121821]/95">
+          <div className="flex min-w-0 items-center gap-1.5 sm:gap-3">
             <button
               type="button"
-              onClick={() => setIsSidebarOpen(true)}
-              className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-slate-600 hover:bg-slate-100 lg:hidden dark:text-slate-300 dark:hover:bg-slate-800"
-              aria-label="Open menu"
+              onClick={triggerBackToList}
+              className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full text-slate-700 transition-colors hover:bg-slate-100 active:bg-slate-200 lg:hidden dark:text-slate-200 dark:hover:bg-slate-800 dark:active:bg-slate-700"
+              aria-label="Back to chats"
             >
-              <Menu className="h-5 w-5" />
+              <ArrowLeft className="h-5 w-5" />
             </button>
 
-            <div className="flex min-w-0 items-center gap-3 py-1">
-              <Avatar src={activeCompanion.avatarUrl} name={activeCompanion.name} size="md" />
+            <div className="flex min-w-0 items-center gap-2.5 py-1">
+              <Avatar src={activeCompanion.avatarUrl} name={activeCompanion.name} size="sm" />
               <div className="min-w-0">
-                <h1 className="truncate font-display text-base font-semibold text-slate-900 dark:text-slate-100">
+                <h1 className="truncate font-display text-[15px] font-semibold leading-tight text-slate-900 dark:text-slate-100">
                   {activeCompanion.name}
                 </h1>
-                <p className="truncate text-xs text-slate-500 dark:text-slate-400">
+                <p className="truncate text-xs leading-tight text-slate-500 dark:text-slate-400">
                   {isStreaming ? (
                     <span className="font-medium text-teal-700 dark:text-teal-400">
                       typing...
@@ -1271,7 +1627,7 @@ export default function App() {
                 setIsChatMenuOpen((prev) => !prev);
                 setConfirmClearChat(false);
               }}
-              className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+              className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100"
               aria-label="Chat options"
               aria-expanded={isChatMenuOpen}
             >
@@ -1279,7 +1635,54 @@ export default function App() {
             </button>
 
             {isChatMenuOpen && (
-              <div className="absolute right-0 top-12 z-40 w-52 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-lg dark:border-slate-700 dark:bg-[#171F2B]">
+              <div className="absolute right-0 top-12 z-40 w-60 overflow-hidden rounded-xl border border-slate-200 bg-white py-1.5 shadow-lg dark:border-slate-700 dark:bg-[#171F2B]">
+                <div className="px-3.5 pb-1.5 pt-1">
+                  <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-semibold tracking-wide text-slate-500 uppercase dark:text-slate-400">
+                    <Languages className="h-3.5 w-3.5 text-teal-700 dark:text-teal-400" />
+                    Chat Language
+                  </div>
+                  <div className="space-y-0.5">
+                    {(
+                      [
+                        { id: 'off', label: 'Off', sub: 'As typed' },
+                        { id: 'hindi', label: 'Hindi to Hindi', sub: 'सब हिंदी में' },
+                        { id: 'english', label: 'English to English', sub: 'All in English' },
+                        { id: 'hinglish', label: 'Hinglish Mix', sub: 'Roman Hindi' },
+                      ] as const
+                    ).map((opt) => {
+                      const selected = activeChatTranslationMode === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => {
+                            setChatTranslationOverrides((prev) => ({
+                              ...prev,
+                              [activeCompanion.id]: opt.id,
+                            }));
+                            setIsChatMenuOpen(false);
+                          }}
+                          className={`flex min-h-[38px] w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors ${
+                            selected
+                              ? 'bg-teal-700/10 text-teal-800 dark:bg-teal-500/15 dark:text-teal-200'
+                              : 'text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-medium leading-tight">{opt.label}</div>
+                            <div className="text-[10px] opacity-70">{opt.sub}</div>
+                          </div>
+                          {selected && (
+                            <Check className="h-3.5 w-3.5 shrink-0 text-teal-700 dark:text-teal-400" />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+
                 {!isP2PChat && (
                   <button
                     type="button"
@@ -1287,8 +1690,9 @@ export default function App() {
                       setIsChatMenuOpen(false);
                       setEditingCompanion(activeCompanion);
                       setIsCompanionModalOpen(true);
+                      openModalWithHistory('companion');
                     }}
-                    className="flex min-h-[44px] w-full items-center gap-3 px-4 py-2 text-left text-sm text-slate-700 transition-colors hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800"
+                    className="flex min-h-[42px] w-full items-center gap-3 px-4 py-2 text-left text-sm text-slate-700 transition-colors hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800"
                   >
                     <Pencil className="h-4 w-4 text-slate-500 dark:text-slate-400" />
                     Edit Profile
@@ -1324,7 +1728,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setConfirmClearChat(true)}
-                    className="flex min-h-[44px] w-full items-center gap-3 px-4 py-2 text-left text-sm text-rose-600 transition-colors hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40"
+                    className="flex min-h-[42px] w-full items-center gap-3 px-4 py-2 text-left text-sm text-rose-600 transition-colors hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40"
                   >
                     <Trash2 className="h-4 w-4" />
                     Delete Chat
@@ -1336,10 +1740,10 @@ export default function App() {
         </header>
 
         {/* Messages Thread */}
-        <div className="chat-scroll flex-1 overflow-y-auto px-3 py-4 sm:px-6">
-          <div className="mx-auto flex max-w-3xl flex-col space-y-2.5">
+        <div className="chat-scroll flex-1 overflow-y-auto px-3 py-3.5 sm:px-6">
+          <div className="mx-auto flex max-w-3xl flex-col space-y-2">
             {currentMessages.length === 0 && isP2PChat && (
-              <p className="py-6 text-center text-xs text-slate-500 dark:text-slate-400">
+              <p className="py-8 text-center text-xs text-slate-500 dark:text-slate-400">
                 Say hi to {activeCompanion.name} to start chatting.
               </p>
             )}
@@ -1368,12 +1772,12 @@ export default function App() {
                   )}
 
                   <div
-                    className={`max-w-[78%] rounded-xl px-3 py-1.5 sm:max-w-[60%] ${textSizeClass} ${
+                    className={`max-w-[82%] rounded-2xl px-3.5 py-1.5 sm:max-w-[62%] ${textSizeClass} ${
                       msg.isError
                         ? 'border border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200'
                         : isUser
-                          ? 'rounded-br-xs bg-teal-700 text-white shadow-xs dark:bg-teal-600'
-                          : 'rounded-bl-xs border border-slate-200/80 bg-white/95 text-slate-800 shadow-xs backdrop-blur-xs dark:border-slate-800 dark:bg-[#171F2B]/95 dark:text-slate-100'
+                          ? 'rounded-tr-xs bg-teal-700 text-white shadow-xs dark:bg-teal-600'
+                          : 'rounded-tl-xs border border-slate-200/80 bg-white/95 text-slate-800 shadow-xs backdrop-blur-xs dark:border-slate-800 dark:bg-[#171F2B]/95 dark:text-slate-100'
                     }`}
                   >
                     <p className={`whitespace-pre-wrap break-words ${activeTextStyleClass}`}>
@@ -1389,14 +1793,6 @@ export default function App() {
                         >
                           <RotateCcw className="h-3.5 w-3.5" />
                           Retry
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setIsSettingsOpen(true)}
-                          className="inline-flex min-h-[34px] items-center gap-1.5 whitespace-nowrap rounded-lg border border-rose-300 px-2.5 py-1 text-xs font-medium text-rose-800 hover:bg-rose-100 dark:border-rose-700 dark:text-rose-200 dark:hover:bg-rose-900/40"
-                        >
-                          <Settings className="h-3.5 w-3.5" />
-                          Settings
                         </button>
                       </div>
                     )}
@@ -1425,7 +1821,7 @@ export default function App() {
                   size="sm"
                   className="mb-0.5 hidden sm:flex"
                 />
-                <div className="rounded-xl rounded-bl-xs border border-slate-200/80 bg-white px-3 py-2 text-xs text-slate-500 dark:border-slate-800 dark:bg-[#171F2B] dark:text-slate-400">
+                <div className="rounded-2xl rounded-tl-xs border border-slate-200/80 bg-white px-3.5 py-2 text-xs text-slate-500 dark:border-slate-800 dark:bg-[#171F2B] dark:text-slate-400">
                   {activeCompanion.name} is typing...
                 </div>
               </div>
@@ -1435,17 +1831,17 @@ export default function App() {
           </div>
         </div>
 
-        {/* Message Composer */}
-        <footer className="shrink-0 border-t border-slate-200 bg-white px-4 py-3 sm:px-6 dark:border-slate-800 dark:bg-[#121821]">
-          <div className="mx-auto max-w-3xl space-y-2.5">
+        {/* Message Composer (WhatsApp-style Bottom Input Bar) */}
+        <footer className="shrink-0 border-t border-slate-200/80 bg-white/95 px-3 py-2.5 backdrop-blur-md sm:px-6 dark:border-slate-800 dark:bg-[#121821]/95">
+          <div className="mx-auto max-w-3xl space-y-2">
             {!isP2PChat && currentMessages.length <= 1 && !isStreaming && (
-              <div className="flex flex-wrap gap-2">
+              <div className="flex flex-wrap gap-1.5">
                 {STARTER_CHIPS[activeCompanion.languageStyle].map((starter) => (
                   <button
                     key={starter}
                     type="button"
                     onClick={() => void sendMessageText(starter)}
-                    className="min-h-[36px] rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-300 dark:hover:bg-slate-800"
+                    className="min-h-[34px] rounded-xl border border-slate-200 bg-slate-50 px-3 py-1 text-xs text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-300 dark:hover:bg-slate-800"
                   >
                     {starter}
                   </button>
@@ -1458,7 +1854,7 @@ export default function App() {
                 e.preventDefault();
                 void sendMessageText(input);
               }}
-              className="flex items-end gap-2.5"
+              className="flex items-end gap-2"
             >
               <textarea
                 ref={textareaRef}
@@ -1467,12 +1863,12 @@ export default function App() {
                 onChange={handleTextareaChange}
                 onKeyDown={handleComposerKeyDown}
                 placeholder={`Message ${activeCompanion.name}${placeholderModeHint}...`}
-                className={`chat-scroll max-h-36 min-h-[46px] flex-1 resize-none rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-[15px] text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-teal-500 dark:focus:bg-slate-900 ${activeTextStyleClass}`}
+                className={`chat-scroll max-h-36 min-h-[44px] flex-1 resize-none rounded-3xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-[15px] text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-teal-500 dark:focus:bg-slate-900 ${activeTextStyleClass}`}
               />
               <button
                 type="submit"
                 disabled={!input.trim() || isStreaming || isTranslatingOutgoing}
-                className="flex h-[46px] w-[46px] shrink-0 items-center justify-center rounded-2xl bg-teal-700 text-white transition-colors hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-45 dark:bg-teal-600 dark:hover:bg-teal-500"
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-teal-700 text-white shadow-xs transition-colors hover:bg-teal-800 active:scale-95 disabled:cursor-not-allowed disabled:opacity-45 dark:bg-teal-600 dark:hover:bg-teal-500"
                 aria-label="Send message"
               >
                 <SendHorizontal className="h-5 w-5" />
@@ -1485,7 +1881,7 @@ export default function App() {
       {/* Modals */}
       <SettingsModal
         isOpen={isSettingsOpen}
-        onClose={() => setIsSettingsOpen(false)}
+        onClose={() => closeModalCleanly('settings', () => setIsSettingsOpen(false))}
         apiKey={apiKey}
         onSaveApiKey={handleSaveApiKey}
         activeModel={activeModel}
@@ -1506,12 +1902,15 @@ export default function App() {
         chatTextStyle={chatTextStyle}
         onChangeChatTextStyle={setChatTextStyle}
         translationMode={translationMode}
-        onChangeTranslationMode={setTranslationMode}
+        onChangeTranslationMode={(nextMode) => {
+          setTranslationMode(nextMode);
+          setChatTranslationOverrides({});
+        }}
       />
 
       <CompanionModal
         isOpen={isCompanionModalOpen}
-        onClose={() => setIsCompanionModalOpen(false)}
+        onClose={() => closeModalCleanly('companion', () => setIsCompanionModalOpen(false))}
         editingCompanion={editingCompanion}
         onSave={handleSaveCompanion}
         onDelete={handleDeleteCompanion}
@@ -1524,7 +1923,7 @@ export default function App() {
           role="dialog"
           aria-modal="true"
           aria-labelledby="edit-profile-title"
-          onClick={() => setIsProfileModalOpen(false)}
+          onClick={() => closeModalCleanly('profile', () => setIsProfileModalOpen(false))}
         >
           <form
             onSubmit={handleSaveProfileModal}
@@ -1548,7 +1947,7 @@ export default function App() {
               </div>
               <button
                 type="button"
-                onClick={() => setIsProfileModalOpen(false)}
+                onClick={() => closeModalCleanly('profile', () => setIsProfileModalOpen(false))}
                 className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
                 aria-label="Close profile editor"
               >
@@ -1590,7 +1989,7 @@ export default function App() {
             <div className="flex items-center gap-2 pt-1">
               <button
                 type="button"
-                onClick={() => setIsProfileModalOpen(false)}
+                onClick={() => closeModalCleanly('profile', () => setIsProfileModalOpen(false))}
                 className="min-h-[44px] flex-1 whitespace-nowrap rounded-xl border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
               >
                 Cancel
@@ -1619,7 +2018,7 @@ export default function App() {
                   setStoredUserName('');
                   setOnboardingName('');
                   setOnboardingCheck({ status: 'idle' });
-                  setIsProfileModalOpen(false);
+                  closeModalCleanly('profile', () => setIsProfileModalOpen(false));
                   setShowOnboarding(true);
                 }}
                 className="text-xs font-medium text-slate-500 underline-offset-2 hover:text-slate-900 hover:underline dark:text-slate-400 dark:hover:text-slate-200"

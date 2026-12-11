@@ -23,6 +23,7 @@ const STORAGE_KEYS = {
   CHAT_TEXT_SIZE: 'noor_chat_text_size',
   CHAT_TEXT_STYLE: 'noor_chat_text_style',
   TRANSLATION_MODE: 'noor_translation_mode',
+  CHAT_TRANSLATION_OVERRIDES: 'noor_chat_translation_overrides_v1',
 } as const;
 
 export const CHAT_BG_THEMES: {
@@ -330,6 +331,34 @@ export function getStoredTranslationMode(): TranslationMode {
 export function setStoredTranslationMode(mode: TranslationMode): void {
   try {
     localStorage.setItem(STORAGE_KEYS.TRANSLATION_MODE, mode);
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function getStoredChatTranslationOverrides(): Record<string, TranslationMode> {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.CHAT_TRANSLATION_OVERRIDES);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const clean: Record<string, TranslationMode> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (v === 'off' || v === 'english' || v === 'hindi' || v === 'hinglish') {
+        clean[k] = v;
+      }
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+export function saveStoredChatTranslationOverrides(
+  overrides: Record<string, TranslationMode>
+): void {
+  try {
+    localStorage.setItem(STORAGE_KEYS.CHAT_TRANSLATION_OVERRIDES, JSON.stringify(overrides));
   } catch {
     // Ignore storage quota errors
   }
