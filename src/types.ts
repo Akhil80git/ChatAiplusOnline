@@ -43,6 +43,7 @@ export interface OnlinePeer {
   userId: string;
   name: string;
   joinedAt: number;
+  isOnline?: boolean;
 }
 
 export interface GeminiModelOption {

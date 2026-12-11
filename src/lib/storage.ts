@@ -351,6 +351,16 @@ export function getOrCreateLocalPeerId(): string {
   }
 }
 
+export function rotateLocalPeerId(): string {
+  const generated = `client-${Math.random().toString(36).slice(2, 8)}-${Date.now().toString(36).slice(-4)}`;
+  try {
+    localStorage.setItem(STORAGE_KEYS.PEER_ID, generated);
+  } catch {
+    // Ignore storage quota errors
+  }
+  return generated;
+}
+
 export function getOrCreateSessionTabId(): string {
   try {
     const key = 'noor_p2p_tab_id';

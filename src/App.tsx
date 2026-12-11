@@ -47,6 +47,7 @@ import {
   getStoredUserName,
   normalizeProfileId,
   removeStoredMessages,
+  rotateLocalPeerId,
   saveStoredCompanions,
   saveStoredMessages,
   setStoredActiveCompanionId,
@@ -61,6 +62,7 @@ import {
 } from './lib/storage';
 import {
   checkProfileNameAvailability,
+  ensureGlobalDirectoryConnected,
   P2PMeshSession,
   registerProfileName,
   translateMessageText,
@@ -111,7 +113,7 @@ export default function App() {
   const [apiKey, setApiKey] = useState<string>(() => getStoredApiKey());
   const [activeModel, setActiveModel] = useState<string>(() => getStoredActiveModel());
   const [userName, setUserName] = useState<string>(() => getStoredUserName());
-  const [clientId] = useState<string>(() => getOrCreateLocalPeerId());
+  const [clientId, setClientId] = useState<string>(() => getOrCreateLocalPeerId());
   const [tabId] = useState<string>(() => getOrCreateSessionTabId());
 
   const [companions, setCompanions] = useState<Companion[]>(() => getStoredCompanions());
@@ -132,6 +134,7 @@ export default function App() {
 
   const [sidebarTab, setSidebarTab] = useState<'chats' | 'online'>('chats');
   const [onlinePeers, setOnlinePeers] = useState<OnlinePeer[]>([]);
+  const [directoryPeers, setDirectoryPeers] = useState<OnlinePeer[]>([]);
   const [onlineSearch, setOnlineSearch] = useState('');
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
   const [profileNameInput, setProfileNameInput] = useState('');
@@ -361,7 +364,12 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [isProfileModalOpen, profileNameInput, userName, clientId]);
 
-  // Initialize WebSocket + WebRTC P2P mesh when userName is present
+  // Connect global directory immediately on mount so name checks work even before onboarding
+  useEffect(() => {
+    ensureGlobalDirectoryConnected();
+  }, []);
+
+  // Initialize WebSocket + MQTT + WebRTC P2P mesh when userName is present
   useEffect(() => {
     if (!userName.trim()) {
       if (p2pRef.current) {
@@ -369,6 +377,7 @@ export default function App() {
         p2pRef.current = null;
       }
       setOnlinePeers([]);
+      setDirectoryPeers([]);
       return;
     }
 
@@ -396,6 +405,9 @@ export default function App() {
             saveStoredCompanions(updated);
           }
         }
+      },
+      onDirectoryPeersChange: (peers) => {
+        setDirectoryPeers(peers);
       },
       onIncomingMessage: (packet) => {
         void handleIncomingP2PPacket(packet);
@@ -929,14 +941,18 @@ export default function App() {
   const activeTextStyleClass =
     CHAT_TEXT_STYLES.find((s) => s.id === chatTextStyle)?.className || 'font-sans';
 
-  const filteredOnlinePeers = onlinePeers.filter((peer) => {
+  const visibleOnlineDirectory = useMemo(() => {
     const q = onlineSearch.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      peer.name.toLowerCase().includes(q) ||
-      (peer.userId || peer.peerId).toLowerCase().includes(q)
+    if (!q) {
+      return onlinePeers;
+    }
+    const source = directoryPeers.length > 0 ? directoryPeers : onlinePeers;
+    return source.filter(
+      (peer) =>
+        peer.name.toLowerCase().includes(q) ||
+        (peer.userId || peer.peerId).toLowerCase().includes(q)
     );
-  });
+  }, [onlineSearch, onlinePeers, directoryPeers]);
 
   const placeholderModeHint =
     translationMode === 'hindi'
@@ -1114,6 +1130,7 @@ export default function App() {
                   type="button"
                   onClick={() => {
                     setProfileNameInput('');
+                    setProfileNameCheck({ status: 'idle' });
                     setIsProfileModalOpen(true);
                   }}
                   className="min-h-[38px] rounded-xl bg-teal-700 px-4 text-xs font-medium text-white hover:bg-teal-800 dark:bg-teal-600"
@@ -1121,19 +1138,20 @@ export default function App() {
                   Set Your Name
                 </button>
               </div>
-            ) : filteredOnlinePeers.length === 0 ? (
+            ) : visibleOnlineDirectory.length === 0 ? (
               <div className="px-2 py-6 text-center space-y-1.5">
                 <p className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                  {onlineSearch ? `No online user matching "${onlineSearch}"` : 'No other users online right now'}
+                  {onlineSearch ? `No user found matching "${onlineSearch}"` : 'No other users online right now'}
                 </p>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Anyone who opens this app and sets their name will appear here automatically.
+                  Anyone who opens this app and creates a profile will appear here automatically.
                 </p>
               </div>
             ) : (
               <div className="space-y-1">
-                {filteredOnlinePeers.map((peer) => {
+                {visibleOnlineDirectory.map((peer) => {
                   const isActivePeer = activeCompanion.peerId === peer.peerId;
+                  const peerOnline = peer.isOnline !== false;
                   return (
                     <button
                       key={peer.peerId}
@@ -1150,8 +1168,14 @@ export default function App() {
                         <div className="truncate font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
                           {peer.name}
                         </div>
-                        <div className="text-xs text-teal-700 dark:text-teal-400">
-                          Online · Tap to message
+                        <div
+                          className={`text-xs ${
+                            peerOnline
+                              ? 'text-teal-700 dark:text-teal-400'
+                              : 'text-slate-500 dark:text-slate-400'
+                          }`}
+                        >
+                          {peerOnline ? 'Online · Tap to message' : 'Registered · Tap to message'}
                         </div>
                       </div>
                     </button>
@@ -1582,6 +1606,25 @@ export default function App() {
                 className="min-h-[44px] flex-1 whitespace-nowrap rounded-xl bg-teal-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-teal-600 dark:hover:bg-teal-500"
               >
                 {isSavingProfile ? 'Saving...' : 'Save Profile'}
+              </button>
+            </div>
+
+            <div className="border-t border-slate-100 pt-3 text-center dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => {
+                  const nextCid = rotateLocalPeerId();
+                  setClientId(nextCid);
+                  setUserName('');
+                  setStoredUserName('');
+                  setOnboardingName('');
+                  setOnboardingCheck({ status: 'idle' });
+                  setIsProfileModalOpen(false);
+                  setShowOnboarding(true);
+                }}
+                className="text-xs font-medium text-slate-500 underline-offset-2 hover:text-slate-900 hover:underline dark:text-slate-400 dark:hover:text-slate-200"
+              >
+                Create / Switch to a New Account
               </button>
             </div>
           </form>
