@@ -40,6 +40,7 @@ export interface ChatMessage {
 
 export interface OnlinePeer {
   peerId: string;
+  userId: string;
   name: string;
   joinedAt: number;
 }

@@ -33,6 +33,7 @@ import {
   DEFAULT_MODELS,
   getInitialMessagesForCompanion,
   getOrCreateLocalPeerId,
+  getOrCreateSessionTabId,
   getStoredActiveCompanionId,
   getStoredActiveModel,
   getStoredApiKey,
@@ -44,6 +45,7 @@ import {
   getStoredTheme,
   getStoredTranslationMode,
   getStoredUserName,
+  normalizeProfileId,
   removeStoredMessages,
   saveStoredCompanions,
   saveStoredMessages,
@@ -57,7 +59,13 @@ import {
   setStoredTranslationMode,
   setStoredUserName,
 } from './lib/storage';
-import { P2PMeshSession, translateMessageText, type P2PChatPacket } from './lib/p2p';
+import {
+  checkProfileNameAvailability,
+  P2PMeshSession,
+  registerProfileName,
+  translateMessageText,
+  type P2PChatPacket,
+} from './lib/p2p';
 import { Avatar } from './components/Avatar';
 import { SettingsModal } from './components/SettingsModal';
 import { CompanionModal } from './components/CompanionModal';
@@ -103,7 +111,8 @@ export default function App() {
   const [apiKey, setApiKey] = useState<string>(() => getStoredApiKey());
   const [activeModel, setActiveModel] = useState<string>(() => getStoredActiveModel());
   const [userName, setUserName] = useState<string>(() => getStoredUserName());
-  const [localPeerId] = useState<string>(() => getOrCreateLocalPeerId());
+  const [clientId] = useState<string>(() => getOrCreateLocalPeerId());
+  const [tabId] = useState<string>(() => getOrCreateSessionTabId());
 
   const [companions, setCompanions] = useState<Companion[]>(() => getStoredCompanions());
   const [activeCompanionId, setActiveCompanionId] = useState<string>(() =>
@@ -126,8 +135,18 @@ export default function App() {
   const [onlineSearch, setOnlineSearch] = useState('');
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
   const [profileNameInput, setProfileNameInput] = useState('');
+  const [profileNameCheck, setProfileNameCheck] = useState<{
+    status: 'idle' | 'checking' | 'available' | 'taken';
+    text?: string;
+  }>({ status: 'idle' });
+  const [isSavingProfile, setIsSavingProfile] = useState(false);
   const [showOnboarding, setShowOnboarding] = useState<boolean>(() => !getStoredUserName().trim());
   const [onboardingName, setOnboardingName] = useState('');
+  const [onboardingCheck, setOnboardingCheck] = useState<{
+    status: 'idle' | 'checking' | 'available' | 'taken';
+    text?: string;
+  }>({ status: 'idle' });
+  const [isRegisteringOnboarding, setIsRegisteringOnboarding] = useState(false);
 
   const [models, setModels] = useState<GeminiModelOption[]>(DEFAULT_MODELS);
   const [isLoadingModels, setIsLoadingModels] = useState(false);
@@ -216,10 +235,11 @@ export default function App() {
     setStoredChatTextStyle(chatTextStyle);
   }, [chatTextStyle]);
 
-  const upsertP2PCompanion = useCallback((peerId: string, peerName: string): Companion => {
-    const targetId = `p2p-${peerId}`;
+  const upsertP2PCompanion = useCallback((peerUserId: string, peerName: string): Companion => {
+    const cleanPeerId = normalizeProfileId(peerUserId || peerName);
+    const targetId = `p2p-${cleanPeerId}`;
     const existing = companionsRef.current.find(
-      (c) => c.id === targetId || (c.kind === 'p2p' && c.peerId === peerId)
+      (c) => c.id === targetId || (c.kind === 'p2p' && c.peerId === cleanPeerId)
     );
     if (existing) {
       if (peerName && existing.name !== peerName) {
@@ -244,7 +264,7 @@ export default function App() {
       avatarUrl: '',
       createdAt: Date.now(),
       kind: 'p2p',
-      peerId,
+      peerId: cleanPeerId,
     };
     const nextList = [created, ...companionsRef.current];
     companionsRef.current = nextList;
@@ -255,7 +275,7 @@ export default function App() {
 
   const handleIncomingP2PPacket = useCallback(
     async (packet: P2PChatPacket) => {
-      const sender = upsertP2PCompanion(packet.fromPeerId, packet.fromName);
+      const sender = upsertP2PCompanion(packet.fromUserId, packet.fromName);
       const mode = translationModeRef.current;
       let displayText = packet.text;
 
@@ -285,7 +305,63 @@ export default function App() {
     [upsertP2PCompanion]
   );
 
-  // Initialize P2P mesh when userName is present
+  // Live uniqueness check for onboarding profile name
+  useEffect(() => {
+    if (!showOnboarding) return;
+    const trimmed = onboardingName.trim();
+    if (!trimmed) {
+      setOnboardingCheck({ status: 'idle' });
+      return;
+    }
+    if (trimmed.length < 2) {
+      setOnboardingCheck({ status: 'taken', text: 'Enter at least 2 characters.' });
+      return;
+    }
+    setOnboardingCheck({ status: 'checking', text: 'Checking availability...' });
+    const timer = window.setTimeout(() => {
+      void checkProfileNameAvailability(trimmed, clientId).then((res) => {
+        if (res.available) {
+          setOnboardingCheck({ status: 'available', text: 'Available — this will be your unique ID' });
+        } else {
+          setOnboardingCheck({
+            status: 'taken',
+            text: res.error || 'Already exists! Please choose another unique name.',
+          });
+        }
+      });
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [showOnboarding, onboardingName, clientId]);
+
+  // Live uniqueness check for Edit Profile modal
+  useEffect(() => {
+    if (!isProfileModalOpen) return;
+    const trimmed = profileNameInput.trim();
+    if (!trimmed || normalizeProfileId(trimmed) === normalizeProfileId(userName)) {
+      setProfileNameCheck({ status: 'idle' });
+      return;
+    }
+    if (trimmed.length < 2) {
+      setProfileNameCheck({ status: 'taken', text: 'Enter at least 2 characters.' });
+      return;
+    }
+    setProfileNameCheck({ status: 'checking', text: 'Checking availability...' });
+    const timer = window.setTimeout(() => {
+      void checkProfileNameAvailability(trimmed, clientId).then((res) => {
+        if (res.available) {
+          setProfileNameCheck({ status: 'available', text: 'Available — unique ID' });
+        } else {
+          setProfileNameCheck({
+            status: 'taken',
+            text: res.error || 'Already exists! Please choose another unique name.',
+          });
+        }
+      });
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [isProfileModalOpen, profileNameInput, userName, clientId]);
+
+  // Initialize WebSocket + WebRTC P2P mesh when userName is present
   useEffect(() => {
     if (!userName.trim()) {
       if (p2pRef.current) {
@@ -302,14 +378,14 @@ export default function App() {
     }
 
     const session = new P2PMeshSession({
-      peerId: localPeerId,
+      clientId,
+      tabId,
       userName: userName.trim(),
       onOnlinePeersChange: (peers) => {
         setOnlinePeers(peers);
-        // Update stored names for known P2P companions if they changed
         for (const p of peers) {
           const match = companionsRef.current.find(
-            (c) => c.kind === 'p2p' && c.peerId === p.peerId && c.name !== p.name
+            (c) => c.kind === 'p2p' && c.peerId === (p.userId || p.peerId) && c.name !== p.name
           );
           if (match) {
             const updated = companionsRef.current.map((c) =>
@@ -324,6 +400,13 @@ export default function App() {
       onIncomingMessage: (packet) => {
         void handleIncomingP2PPacket(packet);
       },
+      onNameConflict: (errorMsg) => {
+        setOnboardingName(userName);
+        setOnboardingCheck({ status: 'taken', text: errorMsg });
+        setUserName('');
+        setStoredUserName('');
+        setShowOnboarding(true);
+      },
     });
     p2pRef.current = session;
 
@@ -333,7 +416,7 @@ export default function App() {
         p2pRef.current = null;
       }
     };
-  }, [localPeerId, userName, handleIncomingP2PPacket]);
+  }, [clientId, tabId, userName, handleIncomingP2PPacket]);
 
   const fetchModels = useCallback(
     async (overrideKey?: string) => {
@@ -417,24 +500,58 @@ export default function App() {
     setStoredActiveModel(modelId);
   };
 
-  const handleSaveUserName = (nextName: string) => {
-    setUserName(nextName);
-    setStoredUserName(nextName);
+  const handleSaveUserName = async (
+    nextName: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const trimmed = nextName.trim().replace(/\s+/g, ' ');
+    if (!trimmed) return { ok: false, error: 'Name cannot be empty.' };
+    const reg = await registerProfileName(trimmed, clientId);
+    if (!reg.ok) {
+      return { ok: false, error: reg.error || 'This name already exists.' };
+    }
+    const finalName = reg.name || trimmed;
+    setUserName(finalName);
+    setStoredUserName(finalName);
+    return { ok: true };
   };
 
-  const handleSaveProfileModal = (e: React.FormEvent) => {
+  const handleSaveProfileModal = async (e: React.FormEvent) => {
     e.preventDefault();
-    const trimmed = profileNameInput.trim();
-    if (!trimmed) return;
-    handleSaveUserName(trimmed);
+    const trimmed = profileNameInput.trim().replace(/\s+/g, ' ');
+    if (!trimmed || isSavingProfile) return;
+    if (normalizeProfileId(trimmed) === normalizeProfileId(userName)) {
+      setUserName(trimmed);
+      setStoredUserName(trimmed);
+      setIsProfileModalOpen(false);
+      return;
+    }
+    setIsSavingProfile(true);
+    const res = await handleSaveUserName(trimmed);
+    setIsSavingProfile(false);
+    if (!res.ok) {
+      setProfileNameCheck({
+        status: 'taken',
+        text: res.error || 'Already exists! Please choose another unique name.',
+      });
+      return;
+    }
     setIsProfileModalOpen(false);
   };
 
-  const handleCompleteOnboarding = (e: React.FormEvent) => {
+  const handleCompleteOnboarding = async (e: React.FormEvent) => {
     e.preventDefault();
-    const trimmed = onboardingName.trim();
-    if (!trimmed) return;
-    handleSaveUserName(trimmed);
+    const trimmed = onboardingName.trim().replace(/\s+/g, ' ');
+    if (!trimmed || isRegisteringOnboarding) return;
+    setIsRegisteringOnboarding(true);
+    const res = await handleSaveUserName(trimmed);
+    setIsRegisteringOnboarding(false);
+    if (!res.ok) {
+      setOnboardingCheck({
+        status: 'taken',
+        text: res.error || 'Already exists! Please choose another unique name.',
+      });
+      return;
+    }
     setShowOnboarding(false);
     setSidebarTab('online');
     if (window.innerWidth < 1024) {
@@ -450,15 +567,17 @@ export default function App() {
   };
 
   const handleOpenOnlinePeer = (peer: OnlinePeer) => {
+    const peerUserId = peer.userId || peer.peerId;
+    p2pRef.current?.preconnectPeer(peerUserId);
     const existing = companions.find(
-      (c) => c.kind === 'p2p' && c.peerId === peer.peerId
+      (c) => c.kind === 'p2p' && c.peerId === peerUserId
     );
     if (existing) {
       setDraftPeer(null);
       setActiveCompanionId(existing.id);
       setStoredActiveCompanionId(existing.id);
     } else {
-      setDraftPeer(peer);
+      setDraftPeer({ ...peer, peerId: peerUserId, userId: peerUserId });
     }
     setIsSidebarOpen(false);
   };
@@ -555,12 +674,14 @@ export default function App() {
 
     // Handle P2P Peer Message
     if (activeCompanion.kind === 'p2p' && activeCompanion.peerId) {
-      const promoted = upsertP2PCompanion(activeCompanion.peerId, activeCompanion.name);
+      const targetUserId = normalizeProfileId(activeCompanion.peerId || activeCompanion.name);
+      const promoted = upsertP2PCompanion(targetUserId, activeCompanion.name);
       setDraftPeer(null);
       setActiveCompanionId(promoted.id);
       setStoredActiveCompanionId(promoted.id);
 
-      const messageId = `p2p-${localPeerId}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const myUserId = normalizeProfileId(userName) || clientId;
+      const messageId = `p2p-${myUserId}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       const now = Date.now();
       const userMsg: ChatMessage = {
         id: messageId,
@@ -581,13 +702,13 @@ export default function App() {
       const packet: P2PChatPacket = {
         kind: 'chat',
         messageId,
-        fromPeerId: localPeerId,
+        fromUserId: myUserId,
         fromName: userName.trim() || 'Friend',
         text: outgoingText,
         timestamp: now,
       };
 
-      const delivered = await p2pRef.current?.sendMessage(activeCompanion.peerId, packet);
+      const delivered = await p2pRef.current?.sendMessage(targetUserId, packet);
       if (!delivered) {
         const offlineNote: ChatMessage = {
           id: `err-${Date.now()}`,
@@ -790,7 +911,8 @@ export default function App() {
 
   const isP2PChat = activeCompanion.kind === 'p2p';
   const isPeerCurrentlyOnline =
-    isP2PChat && onlinePeers.some((p) => p.peerId === activeCompanion.peerId);
+    isP2PChat &&
+    onlinePeers.some((p) => (p.userId || p.peerId) === activeCompanion.peerId);
 
   const headerSubtitle = isStreaming
     ? 'typing...'
@@ -810,7 +932,10 @@ export default function App() {
   const filteredOnlinePeers = onlinePeers.filter((peer) => {
     const q = onlineSearch.trim().toLowerCase();
     if (!q) return true;
-    return peer.name.toLowerCase().includes(q) || peer.peerId.toLowerCase().includes(q);
+    return (
+      peer.name.toLowerCase().includes(q) ||
+      (peer.userId || peer.peerId).toLowerCase().includes(q)
+    );
   });
 
   const placeholderModeHint =
@@ -900,7 +1025,10 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => setSidebarTab('online')}
+              onClick={() => {
+                setSidebarTab('online');
+                void p2pRef.current?.refreshPeers();
+              }}
               className={`flex min-h-[40px] items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-xs font-medium transition-colors ${
                 sidebarTab === 'online'
                   ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-100'
@@ -922,7 +1050,8 @@ export default function App() {
               const lastMsg = msgs[msgs.length - 1];
               const isPersonP2P = person.kind === 'p2p';
               const isPersonOnline =
-                isPersonP2P && onlinePeers.some((p) => p.peerId === person.peerId);
+                isPersonP2P &&
+                onlinePeers.some((p) => (p.userId || p.peerId) === person.peerId);
               const subFallback = isPersonP2P
                 ? isPersonOnline
                   ? 'Online · Direct chat'
@@ -1342,6 +1471,7 @@ export default function App() {
         keyStatus={keyStatus}
         onRefreshModels={fetchModels}
         userName={userName}
+        clientId={clientId}
         onSaveUserName={handleSaveUserName}
         theme={theme}
         onToggleTheme={setTheme}
@@ -1388,7 +1518,7 @@ export default function App() {
                     Your Profile
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Update your display name
+                    Your unique profile name works as your ID
                   </p>
                 </div>
               </div>
@@ -1407,7 +1537,7 @@ export default function App() {
                 htmlFor="edit-profile-name-input"
                 className="block text-xs font-medium text-slate-700 dark:text-slate-300"
               >
-                Your Name
+                Unique Profile Name
               </label>
               <input
                 id="edit-profile-name-input"
@@ -1415,9 +1545,22 @@ export default function App() {
                 autoFocus
                 value={profileNameInput}
                 onChange={(e) => setProfileNameInput(e.target.value)}
-                placeholder="Apna naam daalein..."
+                placeholder="Apna unique naam daalein..."
                 className="h-11 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-teal-500 dark:focus:bg-slate-900"
               />
+              {profileNameCheck.status !== 'idle' && (
+                <p
+                  className={`text-xs font-medium ${
+                    profileNameCheck.status === 'taken'
+                      ? 'text-rose-600 dark:text-rose-400'
+                      : profileNameCheck.status === 'checking'
+                        ? 'text-slate-500 dark:text-slate-400'
+                        : 'text-teal-700 dark:text-teal-400'
+                  }`}
+                >
+                  {profileNameCheck.text}
+                </p>
+              )}
             </div>
 
             <div className="flex items-center gap-2 pt-1">
@@ -1430,10 +1573,15 @@ export default function App() {
               </button>
               <button
                 type="submit"
-                disabled={!profileNameInput.trim()}
+                disabled={
+                  isSavingProfile ||
+                  profileNameInput.trim().length < 2 ||
+                  profileNameCheck.status === 'taken' ||
+                  profileNameCheck.status === 'checking'
+                }
                 className="min-h-[44px] flex-1 whitespace-nowrap rounded-xl bg-teal-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-teal-600 dark:hover:bg-teal-500"
               >
-                Save Profile
+                {isSavingProfile ? 'Saving...' : 'Save Profile'}
               </button>
             </div>
           </form>
@@ -1459,7 +1607,7 @@ export default function App() {
                 Create Your Profile
               </h2>
               <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-                Enter your name to go online. Anyone online can see and message you directly.
+                Choose a unique name. It acts as your ID so anyone online can find and chat with you.
               </p>
             </div>
 
@@ -1468,7 +1616,7 @@ export default function App() {
                 htmlFor="onboarding-name-input"
                 className="block text-xs font-medium text-slate-700 dark:text-slate-300"
               >
-                Your Name
+                Unique Profile Name
               </label>
               <input
                 id="onboarding-name-input"
@@ -1476,17 +1624,35 @@ export default function App() {
                 autoFocus
                 value={onboardingName}
                 onChange={(e) => setOnboardingName(e.target.value)}
-                placeholder="Apna naam daalein..."
+                placeholder="Apna unique naam daalein..."
                 className="h-11 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-teal-500 dark:focus:bg-slate-900"
               />
+              {onboardingCheck.status !== 'idle' && (
+                <p
+                  className={`text-xs font-medium ${
+                    onboardingCheck.status === 'taken'
+                      ? 'text-rose-600 dark:text-rose-400'
+                      : onboardingCheck.status === 'checking'
+                        ? 'text-slate-500 dark:text-slate-400'
+                        : 'text-teal-700 dark:text-teal-400'
+                  }`}
+                >
+                  {onboardingCheck.text}
+                </p>
+              )}
             </div>
 
             <button
               type="submit"
-              disabled={!onboardingName.trim()}
+              disabled={
+                isRegisteringOnboarding ||
+                onboardingName.trim().length < 2 ||
+                onboardingCheck.status === 'taken' ||
+                onboardingCheck.status === 'checking'
+              }
               className="min-h-[44px] w-full whitespace-nowrap rounded-xl bg-teal-700 px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-teal-600 dark:hover:bg-teal-500"
             >
-              Continue
+              {isRegisteringOnboarding ? 'Creating Profile...' : 'Continue'}
             </button>
           </form>
         </div>

@@ -20,6 +20,7 @@ import type {
   TranslationMode,
 } from '../types';
 import { CHAT_BG_THEMES, CHAT_TEXT_STYLES } from '../lib/storage';
+import { checkProfileNameAvailability } from '../lib/p2p';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -38,7 +39,8 @@ interface SettingsModalProps {
   };
   onRefreshModels: (overrideKey?: string) => Promise<void>;
   userName: string;
-  onSaveUserName: (name: string) => void;
+  clientId: string;
+  onSaveUserName: (name: string) => Promise<{ ok: boolean; error?: string }>;
   theme: ThemeMode;
   onToggleTheme: (theme: ThemeMode) => void;
   chatBgTheme: ChatBgTheme;
@@ -63,6 +65,7 @@ export function SettingsModal({
   keyStatus,
   onRefreshModels,
   userName,
+  clientId,
   onSaveUserName,
   theme,
   onToggleTheme,
@@ -78,6 +81,11 @@ export function SettingsModal({
   const [keyInput, setKeyInput] = useState(apiKey);
   const [showKey, setShowKey] = useState(false);
   const [nameInput, setNameInput] = useState(userName);
+  const [nameFeedback, setNameFeedback] = useState<{
+    status: 'idle' | 'checking' | 'available' | 'taken' | 'saved';
+    text?: string;
+  }>({ status: 'idle' });
+  const [isSavingName, setIsSavingName] = useState(false);
   const [modelSearch, setModelSearch] = useState('');
   const [savedNotice, setSavedNotice] = useState('');
 
@@ -85,9 +93,33 @@ export function SettingsModal({
     if (isOpen) {
       setKeyInput(apiKey);
       setNameInput(userName);
+      setNameFeedback({ status: 'idle' });
       setSavedNotice('');
     }
   }, [isOpen, apiKey, userName]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const trimmed = nameInput.trim();
+    if (!trimmed || trimmed === userName.trim()) {
+      setNameFeedback({ status: 'idle' });
+      return;
+    }
+    setNameFeedback({ status: 'checking', text: 'Checking availability...' });
+    const timer = window.setTimeout(() => {
+      void checkProfileNameAvailability(trimmed, clientId).then((res) => {
+        if (res.available) {
+          setNameFeedback({ status: 'available', text: 'Available — unique ID' });
+        } else {
+          setNameFeedback({
+            status: 'taken',
+            text: res.error || 'Already exists. Choose another name.',
+          });
+        }
+      });
+    }, 220);
+    return () => window.clearTimeout(timer);
+  }, [isOpen, nameInput, userName, clientId]);
 
   if (!isOpen) return null;
 
@@ -106,8 +138,20 @@ export function SettingsModal({
     await onRefreshModels('');
   };
 
-  const handleNameBlur = () => {
-    onSaveUserName(nameInput);
+  const handleSaveName = async () => {
+    const trimmed = nameInput.trim();
+    if (!trimmed) return;
+    setIsSavingName(true);
+    const res = await onSaveUserName(trimmed);
+    setIsSavingName(false);
+    if (res.ok) {
+      setNameFeedback({ status: 'saved', text: 'Profile ID updated' });
+    } else {
+      setNameFeedback({
+        status: 'taken',
+        text: res.error || 'Already exists. Choose another name.',
+      });
+    }
   };
 
   const filteredModels = models.filter((m) => {
@@ -334,23 +378,48 @@ export function SettingsModal({
                   htmlFor="user-display-name"
                   className="block font-display text-sm font-semibold text-slate-900 dark:text-slate-100"
                 >
-                  Your Name (Optional)
+                  Your Profile Name (Unique ID)
                 </label>
-                <input
-                  id="user-display-name"
-                  type="text"
-                  value={nameInput}
-                  onChange={(e) => {
-                    setNameInput(e.target.value);
-                    onSaveUserName(e.target.value);
-                  }}
-                  onBlur={handleNameBlur}
-                  placeholder="e.g., Rahul, Aman, Priya..."
-                  className="h-11 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-teal-500 dark:focus:bg-slate-900"
-                />
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  They will naturally call you by this name in chat.
-                </p>
+                <div className="flex items-center gap-2">
+                  <input
+                    id="user-display-name"
+                    type="text"
+                    value={nameInput}
+                    onChange={(e) => setNameInput(e.target.value)}
+                    placeholder="e.g., Rahul, Aman, Priya..."
+                    className="h-11 min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-teal-500 dark:focus:bg-slate-900"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveName()}
+                    disabled={
+                      isSavingName ||
+                      !nameInput.trim() ||
+                      nameInput.trim() === userName.trim() ||
+                      nameFeedback.status === 'taken'
+                    }
+                    className="min-h-[44px] shrink-0 whitespace-nowrap rounded-xl bg-teal-700 px-3.5 text-xs font-medium text-white transition-colors hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-45 dark:bg-teal-600 dark:hover:bg-teal-500"
+                  >
+                    {isSavingName ? 'Checking...' : 'Save'}
+                  </button>
+                </div>
+                {nameFeedback.status !== 'idle' ? (
+                  <p
+                    className={`text-xs font-medium ${
+                      nameFeedback.status === 'taken'
+                        ? 'text-rose-600 dark:text-rose-400'
+                        : nameFeedback.status === 'checking'
+                          ? 'text-slate-500 dark:text-slate-400'
+                          : 'text-teal-700 dark:text-teal-400'
+                    }`}
+                  >
+                    {nameFeedback.text}
+                  </p>
+                ) : (
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Each person has a unique name used as their chat ID.
+                  </p>
+                )}
               </div>
 
               <div className="space-y-2">

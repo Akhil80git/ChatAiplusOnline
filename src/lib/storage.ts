@@ -335,15 +335,32 @@ export function setStoredTranslationMode(mode: TranslationMode): void {
   }
 }
 
+export function normalizeProfileId(name: string): string {
+  return name.trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
 export function getOrCreateLocalPeerId(): string {
   try {
     const existing = localStorage.getItem(STORAGE_KEYS.PEER_ID);
     if (existing) return existing;
-    const generated = `noor-${Math.random().toString(36).slice(2, 8)}-${Date.now().toString(36).slice(-4)}`;
+    const generated = `client-${Math.random().toString(36).slice(2, 8)}-${Date.now().toString(36).slice(-4)}`;
     localStorage.setItem(STORAGE_KEYS.PEER_ID, generated);
     return generated;
   } catch {
-    return `noor-${Math.random().toString(36).slice(2, 10)}`;
+    return `client-${Math.random().toString(36).slice(2, 10)}`;
+  }
+}
+
+export function getOrCreateSessionTabId(): string {
+  try {
+    const key = 'noor_p2p_tab_id';
+    const existing = sessionStorage.getItem(key);
+    if (existing) return existing;
+    const generated = `tab-${Math.random().toString(36).slice(2, 8)}-${Date.now().toString(36).slice(-4)}`;
+    sessionStorage.setItem(key, generated);
+    return generated;
+  } catch {
+    return `tab-${Math.random().toString(36).slice(2, 10)}`;
   }
 }
 

@@ -1,4 +1,6 @@
 import express, { type Request, type Response } from 'express';
+import http from 'http';
+import { WebSocketServer, WebSocket } from 'ws';
 import dotenv from 'dotenv';
 import fs from 'fs';
 import path from 'path';
@@ -11,6 +13,10 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
+
+function normalizeProfileId(name: string): string {
+  return name.trim().toLowerCase().replace(/\s+/g, ' ');
+}
 
 interface CuratedModel {
   id: string;
@@ -419,126 +425,305 @@ async function startServer() {
     }
   });
 
-  // Ephemeral in-memory P2P online presence & signaling (no database, no stored messages)
-  interface OnlinePeerEntry {
-    peerId: string;
+  // Ephemeral in-memory P2P profile registry, WebSocket + WebRTC signaling, and HTTP fallback
+  interface RegisteredProfile {
+    userId: string;
     name: string;
-    res: Response;
-    joinedAt: number;
+    ownerClientId: string;
+    registeredAt: number;
+    lastSeenAt: number;
   }
 
-  const onlinePeers = new Map<string, OnlinePeerEntry>();
+  interface WsSession {
+    tabId: string;
+    userId: string;
+    name: string;
+    clientId: string;
+    ws: WebSocket;
+    joinedAt: number;
+    isAlive: boolean;
+  }
+
+  interface HttpSession {
+    tabId: string;
+    userId: string;
+    name: string;
+    clientId: string;
+    joinedAt: number;
+    lastSeenAt: number;
+    queue: unknown[];
+  }
+
+  const registeredProfiles = new Map<string, RegisteredProfile>();
+  const wsSessions = new Map<string, WsSession>();
+  const httpSessions = new Map<string, HttpSession>();
+
+  const claimProfileName = (
+    rawName: string,
+    clientId: string
+  ): { ok: true; userId: string; name: string } | { ok: false; error: string } => {
+    const cleanName = rawName.trim().replace(/\s+/g, ' ');
+    if (cleanName.length < 2) {
+      return { ok: false, error: 'Name must be at least 2 characters.' };
+    }
+    if (cleanName.length > 32) {
+      return { ok: false, error: 'Name must be 32 characters or less.' };
+    }
+    const userId = normalizeProfileId(cleanName);
+    const existing = registeredProfiles.get(userId);
+    if (existing && existing.ownerClientId !== clientId) {
+      return {
+        ok: false,
+        error: `"${existing.name}" already exists. Please choose another unique name.`,
+      };
+    }
+
+    // Release any previous profile owned by this same clientId
+    for (const [prevId, profile] of registeredProfiles.entries()) {
+      if (profile.ownerClientId === clientId && prevId !== userId) {
+        registeredProfiles.delete(prevId);
+      }
+    }
+
+    const now = Date.now();
+    registeredProfiles.set(userId, {
+      userId,
+      name: cleanName,
+      ownerClientId: clientId,
+      registeredAt: existing?.registeredAt || now,
+      lastSeenAt: now,
+    });
+
+    return { ok: true, userId, name: cleanName };
+  };
+
+  const getOnlineUsersList = () => {
+    const now = Date.now();
+    const byUserId = new Map<string, { peerId: string; userId: string; name: string; joinedAt: number }>();
+
+    for (const session of wsSessions.values()) {
+      if (session.ws.readyState === WebSocket.OPEN && session.userId) {
+        if (!byUserId.has(session.userId)) {
+          byUserId.set(session.userId, {
+            peerId: session.userId,
+            userId: session.userId,
+            name: session.name,
+            joinedAt: session.joinedAt,
+          });
+        }
+      }
+    }
+
+    for (const [tabId, session] of httpSessions.entries()) {
+      if (now - session.lastSeenAt > 18_000) {
+        httpSessions.delete(tabId);
+        continue;
+      }
+      if (!byUserId.has(session.userId)) {
+        byUserId.set(session.userId, {
+          peerId: session.userId,
+          userId: session.userId,
+          name: session.name,
+          joinedAt: session.joinedAt,
+        });
+      }
+    }
+
+    return Array.from(byUserId.values()).sort((a, b) => a.name.localeCompare(b.name));
+  };
 
   const broadcastPeersList = () => {
-    const list = Array.from(onlinePeers.values()).map((entry) => ({
-      peerId: entry.peerId,
-      name: entry.name,
-      joinedAt: entry.joinedAt,
-    }));
-    const payload = `data: ${JSON.stringify({ type: 'peers', peers: list })}\n\n`;
-    for (const entry of onlinePeers.values()) {
-      try {
-        entry.res.write(payload);
-      } catch {
-        // Ignore broken streams; close handler cleans up
+    const list = getOnlineUsersList();
+    const payload = JSON.stringify({ type: 'peers', peers: list });
+    for (const session of wsSessions.values()) {
+      if (session.ws.readyState === WebSocket.OPEN) {
+        try {
+          session.ws.send(payload);
+        } catch {
+          // Ignore closed socket
+        }
       }
     }
   };
 
-  app.get('/api/p2p/stream', (req: Request, res: Response) => {
-    const peerId = String(req.query.peerId || '').trim();
-    const name = String(req.query.name || '').trim();
+  const deliverToUser = (toUserId: string, messageObj: unknown): boolean => {
+    const targetId = normalizeProfileId(toUserId);
+    const payload = JSON.stringify(messageObj);
+    let delivered = false;
 
-    if (!peerId || !name) {
-      res.status(400).json({ error: 'peerId and name are required.' });
+    for (const session of wsSessions.values()) {
+      if (session.userId === targetId && session.ws.readyState === WebSocket.OPEN) {
+        try {
+          session.ws.send(payload);
+          delivered = true;
+        } catch {
+          // Ignore broken socket
+        }
+      }
+    }
+
+    const now = Date.now();
+    for (const session of httpSessions.values()) {
+      if (session.userId === targetId && now - session.lastSeenAt <= 18_000) {
+        session.queue.push(messageObj);
+        delivered = true;
+      }
+    }
+
+    return delivered;
+  };
+
+  // Instant profile name availability check (Profile Name = Unique User ID)
+  app.get('/api/p2p/check-name', (req: Request, res: Response) => {
+    const rawName = String(req.query.name || '').trim().replace(/\s+/g, ' ');
+    const clientId = String(req.query.clientId || '').trim();
+
+    if (rawName.length < 2) {
+      res.json({
+        available: false,
+        userId: normalizeProfileId(rawName),
+        error: 'Enter at least 2 characters.',
+      });
       return;
     }
 
-    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-cache, no-transform');
-    res.setHeader('Connection', 'keep-alive');
-    res.flushHeaders?.();
-
-    const existing = onlinePeers.get(peerId);
-    if (existing && existing.res !== res) {
-      try {
-        existing.res.end();
-      } catch {
-        // Ignore
-      }
+    const userId = normalizeProfileId(rawName);
+    const existing = registeredProfiles.get(userId);
+    if (existing && existing.ownerClientId !== clientId) {
+      res.json({
+        available: false,
+        userId,
+        error: `"${existing.name}" already exists. Choose a unique name.`,
+      });
+      return;
     }
 
-    onlinePeers.set(peerId, {
-      peerId,
-      name,
-      res,
-      joinedAt: existing?.joinedAt || Date.now(),
+    res.json({
+      available: true,
+      userId,
+      name: rawName,
     });
+  });
+
+  // Register or rename unique profile name
+  app.post('/api/p2p/register', (req: Request, res: Response) => {
+    const { name, clientId } = req.body as { name?: string; clientId?: string };
+    if (!name?.trim() || !clientId?.trim()) {
+      res.status(400).json({ error: 'Name and clientId are required.' });
+      return;
+    }
+
+    const result = claimProfileName(name, clientId.trim());
+    if (result.ok === false) {
+      res.status(409).json({ available: false, error: result.error });
+      return;
+    }
+
+    // Update any active sessions for this clientId
+    for (const session of wsSessions.values()) {
+      if (session.clientId === clientId.trim()) {
+        session.userId = result.userId;
+        session.name = result.name;
+      }
+    }
+    for (const session of httpSessions.values()) {
+      if (session.clientId === clientId.trim()) {
+        session.userId = result.userId;
+        session.name = result.name;
+      }
+    }
 
     broadcastPeersList();
-
-    const heartbeat = setInterval(() => {
-      try {
-        res.write(': ping\n\n');
-      } catch {
-        clearInterval(heartbeat);
-      }
-    }, 20000);
-
-    req.on('close', () => {
-      clearInterval(heartbeat);
-      const current = onlinePeers.get(peerId);
-      if (current && current.res === res) {
-        onlinePeers.delete(peerId);
-        broadcastPeersList();
-      }
+    res.json({
+      ok: true,
+      available: true,
+      userId: result.userId,
+      name: result.name,
+      peers: getOnlineUsersList(),
     });
   });
 
-  app.post('/api/p2p/name', (req: Request, res: Response) => {
-    const { peerId, name } = req.body as { peerId?: string; name?: string };
-    if (peerId && name?.trim()) {
-      const entry = onlinePeers.get(peerId);
-      if (entry) {
-        entry.name = name.trim();
-        broadcastPeersList();
-      }
-    }
-    res.json({ ok: true });
+  // Live online users list (instant fetch / search sync)
+  app.get('/api/p2p/peers', (req: Request, res: Response) => {
+    const excludeUserId = normalizeProfileId(String(req.query.userId || ''));
+    const all = getOnlineUsersList();
+    const peers = excludeUserId ? all.filter((p) => p.userId !== excludeUserId) : all;
+    res.json({ peers });
   });
 
+  // HTTP heartbeat + message inbox fallback (ensures 100% reliability even if WS is interrupted)
+  app.post('/api/p2p/heartbeat', (req: Request, res: Response) => {
+    const { name, clientId, tabId } = req.body as {
+      name?: string;
+      clientId?: string;
+      tabId?: string;
+    };
+
+    if (!name?.trim() || !clientId?.trim() || !tabId?.trim()) {
+      res.status(400).json({ error: 'name, clientId, and tabId are required.' });
+      return;
+    }
+
+    const claimed = claimProfileName(name, clientId.trim());
+    if (claimed.ok === false) {
+      res.status(409).json({ error: claimed.error });
+      return;
+    }
+
+    const existing = httpSessions.get(tabId.trim());
+    const now = Date.now();
+    const pendingMessages = existing?.queue ? [...existing.queue] : [];
+    const isNew = !existing || existing.userId !== claimed.userId;
+
+    httpSessions.set(tabId.trim(), {
+      tabId: tabId.trim(),
+      userId: claimed.userId,
+      name: claimed.name,
+      clientId: clientId.trim(),
+      joinedAt: existing?.joinedAt || now,
+      lastSeenAt: now,
+      queue: [],
+    });
+
+    if (isNew) {
+      broadcastPeersList();
+    }
+
+    const peers = getOnlineUsersList().filter((p) => p.userId !== claimed.userId);
+    res.json({
+      userId: claimed.userId,
+      peers,
+      messages: pendingMessages,
+    });
+  });
+
+  // HTTP signal / chat fallback
   app.post('/api/p2p/signal', (req: Request, res: Response) => {
-    const { toPeerId, fromPeerId, fromName, payload } = req.body as {
-      toPeerId?: string;
-      fromPeerId?: string;
+    const { toUserId, fromUserId, fromName, payload } = req.body as {
+      toUserId?: string;
+      fromUserId?: string;
       fromName?: string;
       payload?: unknown;
     };
 
-    if (!toPeerId || !fromPeerId) {
-      res.status(400).json({ error: 'Missing peer IDs.' });
+    if (!toUserId || !fromUserId) {
+      res.status(400).json({ error: 'Missing user IDs.' });
       return;
     }
 
-    const target = onlinePeers.get(toPeerId);
-    if (!target) {
+    const delivered = deliverToUser(toUserId, {
+      type: 'chat',
+      fromUserId,
+      fromName: fromName || 'Friend',
+      packet: payload,
+    });
+
+    if (!delivered) {
       res.status(404).json({ error: 'User is currently offline.' });
       return;
     }
 
-    try {
-      target.res.write(
-        `data: ${JSON.stringify({
-          type: 'signal',
-          fromPeerId,
-          fromName: fromName || 'Friend',
-          payload,
-        })}\n\n`
-      );
-      res.json({ delivered: true });
-    } catch {
-      res.status(500).json({ error: 'Could not reach peer.' });
-    }
+    res.json({ delivered: true });
   });
 
   if (process.env.NODE_ENV === 'production') {
@@ -558,7 +743,167 @@ async function startServer() {
     app.use(vite.middlewares);
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const server = http.createServer(app);
+  const wss = new WebSocketServer({ noServer: true });
+
+  server.on('upgrade', (request, socket, head) => {
+    try {
+      const url = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`);
+      if (url.pathname === '/ws') {
+        wss.handleUpgrade(request, socket, head, (ws) => {
+          wss.emit('connection', ws, request);
+        });
+      }
+    } catch {
+      socket.destroy();
+    }
+  });
+
+  wss.on('connection', (ws) => {
+    let currentTabId = '';
+
+    ws.on('pong', () => {
+      if (currentTabId) {
+        const s = wsSessions.get(currentTabId);
+        if (s) s.isAlive = true;
+      }
+    });
+
+    ws.on('message', (raw) => {
+      try {
+        const msg = JSON.parse(raw.toString()) as {
+          type?: string;
+          name?: string;
+          clientId?: string;
+          tabId?: string;
+          toUserId?: string;
+          data?: unknown;
+          packet?: { messageId?: string };
+        };
+
+        if (msg.type === 'join' && msg.name && msg.clientId && msg.tabId) {
+          const claimed = claimProfileName(msg.name, msg.clientId);
+          if (claimed.ok === false) {
+            ws.send(JSON.stringify({ type: 'join-error', error: claimed.error }));
+            return;
+          }
+
+          currentTabId = msg.tabId;
+          wsSessions.set(currentTabId, {
+            tabId: currentTabId,
+            userId: claimed.userId,
+            name: claimed.name,
+            clientId: msg.clientId,
+            ws,
+            joinedAt: Date.now(),
+            isAlive: true,
+          });
+
+          // Remove from HTTP-only fallback map if upgraded cleanly
+          httpSessions.delete(currentTabId);
+
+          ws.send(
+            JSON.stringify({
+              type: 'joined',
+              userId: claimed.userId,
+              name: claimed.name,
+              peers: getOnlineUsersList(),
+            })
+          );
+          broadcastPeersList();
+          return;
+        }
+
+        const sender = currentTabId ? wsSessions.get(currentTabId) : undefined;
+        if (!sender) return;
+
+        // Refresh lastSeenAt for registered profile
+        const prof = registeredProfiles.get(sender.userId);
+        if (prof) {
+          prof.lastSeenAt = Date.now();
+        }
+
+        if (
+          (msg.type === 'rtc-offer' || msg.type === 'rtc-answer' || msg.type === 'rtc-ice') &&
+          msg.toUserId
+        ) {
+          deliverToUser(msg.toUserId, {
+            type: msg.type,
+            fromUserId: sender.userId,
+            fromName: sender.name,
+            data: msg.data,
+          });
+          return;
+        }
+
+        if (msg.type === 'chat' && msg.toUserId && msg.packet) {
+          const delivered = deliverToUser(msg.toUserId, {
+            type: 'chat',
+            fromUserId: sender.userId,
+            fromName: sender.name,
+            packet: msg.packet,
+          });
+          ws.send(
+            JSON.stringify({
+              type: 'chat-ack',
+              messageId: msg.packet.messageId,
+              delivered,
+            })
+          );
+          return;
+        }
+
+        if (msg.type === 'get-peers') {
+          ws.send(JSON.stringify({ type: 'peers', peers: getOnlineUsersList() }));
+        }
+      } catch {
+        // Ignore malformed WS message
+      }
+    });
+
+    ws.on('close', () => {
+      if (currentTabId) {
+        const existing = wsSessions.get(currentTabId);
+        if (existing && existing.ws === ws) {
+          wsSessions.delete(currentTabId);
+          broadcastPeersList();
+        }
+      }
+    });
+  });
+
+  // Periodic WebSocket heartbeat to prune stale/disconnected mobile clients
+  const wsPingInterval = setInterval(() => {
+    let pruned = false;
+    for (const [tabId, session] of wsSessions.entries()) {
+      if (!session.isAlive) {
+        wsSessions.delete(tabId);
+        try {
+          session.ws.terminate();
+        } catch {
+          // Ignore
+        }
+        pruned = true;
+        continue;
+      }
+      session.isAlive = false;
+      try {
+        session.ws.ping();
+      } catch {
+        wsSessions.delete(tabId);
+        pruned = true;
+      }
+    }
+    if (pruned) {
+      broadcastPeersList();
+    }
+  }, 20000);
+
+  server.on('close', () => {
+    clearInterval(wsPingInterval);
+  });
+
+  server.listen(PORT, '0.0.0.0', () => {
     console.log(`Server listening on http://0.0.0.0:${PORT}`);
   });
 }
