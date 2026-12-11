@@ -1,7 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Check,
-  Copy,
   KeyRound,
   Menu,
   MessageSquare,
@@ -16,7 +14,6 @@ import {
   Settings,
   Sun,
   Trash2,
-  UserPlus,
   X,
 } from 'lucide-react';
 import type {
@@ -127,9 +124,10 @@ export default function App() {
   const [sidebarTab, setSidebarTab] = useState<'chats' | 'online'>('chats');
   const [onlinePeers, setOnlinePeers] = useState<OnlinePeer[]>([]);
   const [onlineSearch, setOnlineSearch] = useState('');
-  const [inlineNameInput, setInlineNameInput] = useState('');
-  const [isEditingMyName, setIsEditingMyName] = useState(false);
-  const [linkCopied, setLinkCopied] = useState(false);
+  const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
+  const [profileNameInput, setProfileNameInput] = useState('');
+  const [showOnboarding, setShowOnboarding] = useState<boolean>(() => !getStoredUserName().trim());
+  const [onboardingName, setOnboardingName] = useState('');
 
   const [models, setModels] = useState<GeminiModelOption[]>(DEFAULT_MODELS);
   const [isLoadingModels, setIsLoadingModels] = useState(false);
@@ -424,21 +422,23 @@ export default function App() {
     setStoredUserName(nextName);
   };
 
-  const handleSubmitInlineName = (e: React.FormEvent) => {
+  const handleSaveProfileModal = (e: React.FormEvent) => {
     e.preventDefault();
-    const trimmed = inlineNameInput.trim();
+    const trimmed = profileNameInput.trim();
     if (!trimmed) return;
     handleSaveUserName(trimmed);
-    setIsEditingMyName(false);
+    setIsProfileModalOpen(false);
   };
 
-  const handleCopyInviteLink = async () => {
-    try {
-      await navigator.clipboard.writeText(window.location.href);
-      setLinkCopied(true);
-      window.setTimeout(() => setLinkCopied(false), 2000);
-    } catch {
-      // Ignore clipboard failure
+  const handleCompleteOnboarding = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = onboardingName.trim();
+    if (!trimmed) return;
+    handleSaveUserName(trimmed);
+    setShowOnboarding(false);
+    setSidebarTab('online');
+    if (window.innerWidth < 1024) {
+      setIsSidebarOpen(true);
     }
   };
 
@@ -839,12 +839,28 @@ export default function App() {
           isSidebarOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
-        {/* Sidebar Header */}
-        <div className="flex h-16 items-center justify-between border-b border-slate-200 px-5 dark:border-slate-800">
-          <span className="font-display text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100">
-            Noor
-          </span>
-          <div className="flex items-center gap-1.5">
+        {/* Sidebar Header: User's Profile */}
+        <div className="flex h-16 items-center justify-between gap-2 border-b border-slate-200 px-4 dark:border-slate-800">
+          <button
+            type="button"
+            onClick={() => {
+              setProfileNameInput(userName);
+              setIsProfileModalOpen(true);
+            }}
+            className="flex min-w-0 items-center gap-2.5 rounded-xl py-1 pr-2 text-left transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/50"
+            title="Edit your profile"
+          >
+            <Avatar name={userName || 'You'} size="sm" />
+            <div className="min-w-0">
+              <div className="truncate font-display text-sm font-bold tracking-tight text-slate-900 dark:text-slate-100">
+                {userName.trim() || 'Your Profile'}
+              </div>
+              <div className="text-[11px] text-teal-700 dark:text-teal-400">
+                {userName.trim() ? 'Online' : 'Tap to set name'}
+              </div>
+            </div>
+          </button>
+          <div className="flex shrink-0 items-center gap-1.5">
             <button
               type="button"
               onClick={() => {
@@ -947,78 +963,6 @@ export default function App() {
         ) : (
           /* Tab 2: Online Users Directory (P2P) */
           <div className="chat-scroll flex-1 space-y-3 overflow-y-auto p-3">
-            {!userName.trim() || isEditingMyName ? (
-              <form
-                onSubmit={handleSubmitInlineName}
-                className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-700 dark:bg-slate-900/60"
-              >
-                <div className="flex items-center gap-2">
-                  <UserPlus className="h-4 w-4 text-teal-700 dark:text-teal-400" />
-                  <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                    {userName.trim() ? 'Update Your Name' : 'Enter Your Name to Go Online'}
-                  </span>
-                </div>
-                <input
-                  type="text"
-                  value={inlineNameInput}
-                  onChange={(e) => setInlineNameInput(e.target.value)}
-                  placeholder="Apna naam likhein..."
-                  className="h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-                />
-                <div className="flex items-center gap-2">
-                  <button
-                    type="submit"
-                    className="min-h-[38px] flex-1 whitespace-nowrap rounded-lg bg-teal-700 px-3 text-xs font-medium text-white hover:bg-teal-800 dark:bg-teal-600"
-                  >
-                    Go Online
-                  </button>
-                  {isEditingMyName && (
-                    <button
-                      type="button"
-                      onClick={() => setIsEditingMyName(false)}
-                      className="min-h-[38px] whitespace-nowrap rounded-lg border border-slate-200 px-3 text-xs font-medium text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300"
-                    >
-                      Cancel
-                    </button>
-                  )}
-                </div>
-              </form>
-            ) : (
-              <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 dark:border-slate-800 dark:bg-slate-900/50">
-                <div className="min-w-0">
-                  <div className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
-                    You: {userName}
-                  </div>
-                  <div className="text-[11px] text-teal-700 dark:text-teal-400">
-                    Online · Visible to others
-                  </div>
-                </div>
-                <div className="flex shrink-0 items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setInlineNameInput(userName);
-                      setIsEditingMyName(true);
-                    }}
-                    className="flex min-h-[34px] min-w-[34px] items-center justify-center rounded-lg text-slate-500 hover:bg-slate-200/70 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
-                    title="Change your name"
-                    aria-label="Change your name"
-                  >
-                    <Pencil className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyInviteLink()}
-                    className="inline-flex min-h-[34px] items-center gap-1 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-                    title="Copy link to share with a friend"
-                  >
-                    {linkCopied ? <Check className="h-3 w-3 text-teal-600" /> : <Copy className="h-3 w-3" />}
-                    {linkCopied ? 'Copied' : 'Share'}
-                  </button>
-                </div>
-              </div>
-            )}
-
             {/* Search Online Users */}
             <div className="relative">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
@@ -1033,16 +977,28 @@ export default function App() {
 
             {/* Online Peers List */}
             {!userName.trim() ? (
-              <p className="px-2 py-4 text-center text-xs text-slate-500 dark:text-slate-400">
-                Enter your name above to see online users and message anyone directly.
-              </p>
+              <div className="px-2 py-6 text-center space-y-2.5">
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Set your profile name to see online users and chat live.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProfileNameInput('');
+                    setIsProfileModalOpen(true);
+                  }}
+                  className="min-h-[38px] rounded-xl bg-teal-700 px-4 text-xs font-medium text-white hover:bg-teal-800 dark:bg-teal-600"
+                >
+                  Set Your Name
+                </button>
+              </div>
             ) : filteredOnlinePeers.length === 0 ? (
               <div className="px-2 py-6 text-center space-y-1.5">
                 <p className="text-xs font-medium text-slate-700 dark:text-slate-300">
                   {onlineSearch ? `No online user matching "${onlineSearch}"` : 'No other users online right now'}
                 </p>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Share this site link with a friend (or open another tab) and enter a name to chat live.
+                  Anyone who opens this app and sets their name will appear here automatically.
                 </p>
               </div>
             ) : (
@@ -1407,6 +1363,134 @@ export default function App() {
         onDelete={handleDeleteCompanion}
         canDelete={companions.length > 1}
       />
+
+      {isProfileModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="edit-profile-title"
+          onClick={() => setIsProfileModalOpen(false)}
+        >
+          <form
+            onSubmit={handleSaveProfileModal}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-[#121821]"
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <Avatar name={profileNameInput.trim() || userName || 'You'} size="md" />
+                <div>
+                  <h2
+                    id="edit-profile-title"
+                    className="font-display text-base font-semibold text-slate-900 dark:text-slate-100"
+                  >
+                    Your Profile
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Update your display name
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsProfileModalOpen(false)}
+                className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
+                aria-label="Close profile editor"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor="edit-profile-name-input"
+                className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+              >
+                Your Name
+              </label>
+              <input
+                id="edit-profile-name-input"
+                type="text"
+                autoFocus
+                value={profileNameInput}
+                onChange={(e) => setProfileNameInput(e.target.value)}
+                placeholder="Apna naam daalein..."
+                className="h-11 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-teal-500 dark:focus:bg-slate-900"
+              />
+            </div>
+
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setIsProfileModalOpen(false)}
+                className="min-h-[44px] flex-1 whitespace-nowrap rounded-xl border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={!profileNameInput.trim()}
+                className="min-h-[44px] flex-1 whitespace-nowrap rounded-xl bg-teal-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-teal-600 dark:hover:bg-teal-500"
+              >
+                Save Profile
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {showOnboarding && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="onboarding-title"
+        >
+          <form
+            onSubmit={handleCompleteOnboarding}
+            className="w-full max-w-sm space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-[#121821]"
+          >
+            <div>
+              <h2
+                id="onboarding-title"
+                className="font-display text-lg font-semibold text-slate-900 dark:text-slate-100"
+              >
+                Create Your Profile
+              </h2>
+              <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                Enter your name to go online. Anyone online can see and message you directly.
+              </p>
+            </div>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor="onboarding-name-input"
+                className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+              >
+                Your Name
+              </label>
+              <input
+                id="onboarding-name-input"
+                type="text"
+                autoFocus
+                value={onboardingName}
+                onChange={(e) => setOnboardingName(e.target.value)}
+                placeholder="Apna naam daalein..."
+                className="h-11 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-teal-500 dark:focus:bg-slate-900"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={!onboardingName.trim()}
+              className="min-h-[44px] w-full whitespace-nowrap rounded-xl bg-teal-700 px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-teal-600 dark:hover:bg-teal-500"
+            >
+              Continue
+            </button>
+          </form>
+        </div>
+      )}
     </div>
   );
 }
