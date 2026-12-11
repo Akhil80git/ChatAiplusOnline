@@ -1,0 +1,201 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-cursive: "Dancing Script", cursive;
+  --font-serif-chat: "Lora", Georgia, serif;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.font-cursive-chat {
+  font-family: var(--font-cursive);
+  font-size: 1.18em;
+  line-height: 1.38;
+}
+
+.font-serif-chat {
+  font-family: var(--font-serif-chat);
+}
+
+/* Attractive Chat Background Themes (Light + Dark) */
+.chat-bg-clean {
+  background-color: #f8fafc;
+}
+.dark .chat-bg-clean {
+  background-color: #0b0f14;
+}
+
+.chat-bg-aurora {
+  background-color: #eef8f7;
+  background-image:
+    radial-gradient(at 15% 15%, rgba(20, 184, 166, 0.22) 0px, transparent 55%),
+    radial-gradient(at 85% 25%, rgba(56, 189, 248, 0.22) 0px, transparent 50%),
+    radial-gradient(at 50% 88%, rgba(16, 185, 129, 0.16) 0px, transparent 55%);
+}
+.dark .chat-bg-aurora {
+  background-color: #081216;
+  background-image:
+    radial-gradient(at 15% 15%, rgba(13, 148, 136, 0.28) 0px, transparent 55%),
+    radial-gradient(at 85% 25%, rgba(2, 132, 199, 0.24) 0px, transparent 50%),
+    radial-gradient(at 50% 88%, rgba(5, 150, 105, 0.18) 0px, transparent 55%);
+}
+
+.chat-bg-sunset {
+  background-color: #fdf4ef;
+  background-image:
+    radial-gradient(at 20% 20%, rgba(251, 146, 60, 0.24) 0px, transparent 55%),
+    radial-gradient(at 82% 75%, rgba(244, 114, 182, 0.22) 0px, transparent 55%),
+    linear-gradient(135deg, rgba(254, 243, 199, 0.5) 0%, rgba(252, 231, 243, 0.45) 100%);
+}
+.dark .chat-bg-sunset {
+  background-color: #160f12;
+  background-image:
+    radial-gradient(at 20% 20%, rgba(194, 65, 12, 0.28) 0px, transparent 55%),
+    radial-gradient(at 82% 75%, rgba(190, 24, 93, 0.24) 0px, transparent 55%);
+}
+
+.chat-bg-doodle {
+  background-color: #efeae2;
+  background-image:
+    radial-gradient(rgba(15, 118, 110, 0.13) 1.25px, transparent 1.25px),
+    radial-gradient(rgba(180, 83, 9, 0.09) 1.25px, #efeae2 1.25px);
+  background-size: 24px 24px;
+  background-position: 0 0, 12px 12px;
+}
+.dark .chat-bg-doodle {
+  background-color: #0b141a;
+  background-image:
+    radial-gradient(rgba(45, 212, 191, 0.12) 1.25px, transparent 1.25px),
+    radial-gradient(rgba(148, 163, 184, 0.08) 1.25px, #0b141a 1.25px);
+  background-size: 24px 24px;
+  background-position: 0 0, 12px 12px;
+}
+
+.chat-bg-ocean {
+  background-color: #ebf5fb;
+  background-image:
+    radial-gradient(at 10% 80%, rgba(14, 165, 233, 0.22) 0px, transparent 55%),
+    radial-gradient(at 90% 15%, rgba(6, 182, 212, 0.22) 0px, transparent 55%),
+    linear-gradient(160deg, #eff8ff 0%, #dff2fe 100%);
+}
+.dark .chat-bg-ocean {
+  background-color: #07131d;
+  background-image:
+    radial-gradient(at 10% 80%, rgba(3, 105, 161, 0.3) 0px, transparent 55%),
+    radial-gradient(at 90% 15%, rgba(8, 145, 178, 0.25) 0px, transparent 55%);
+}
+
+.chat-bg-rose {
+  background-color: #fdf2f6;
+  background-image:
+    radial-gradient(at 80% 15%, rgba(244, 63, 94, 0.18) 0px, transparent 50%),
+    radial-gradient(at 15% 85%, rgba(251, 113, 133, 0.2) 0px, transparent 55%),
+    linear-gradient(145deg, #fff5f7 0%, #fce7f3 100%);
+}
+.dark .chat-bg-rose {
+  background-color: #170c12;
+  background-image:
+    radial-gradient(at 80% 15%, rgba(190, 18, 60, 0.26) 0px, transparent 52%),
+    radial-gradient(at 15% 85%, rgba(159, 18, 57, 0.22) 0px, transparent 55%);
+}
+
+.chat-bg-emerald {
+  background-color: #edf7f2;
+  background-image:
+    radial-gradient(at 25% 15%, rgba(16, 185, 129, 0.2) 0px, transparent 55%),
+    radial-gradient(at 85% 85%, rgba(20, 184, 166, 0.18) 0px, transparent 55%),
+    linear-gradient(150deg, #f0fdf4 0%, #dcfce7 100%);
+}
+.dark .chat-bg-emerald {
+  background-color: #081510;
+  background-image:
+    radial-gradient(at 25% 15%, rgba(4, 120, 87, 0.28) 0px, transparent 55%),
+    radial-gradient(at 85% 85%, rgba(15, 118, 110, 0.24) 0px, transparent 55%);
+}
+
+.chat-bg-lavender {
+  background-color: #f4f1fb;
+  background-image:
+    radial-gradient(at 20% 20%, rgba(139, 92, 246, 0.18) 0px, transparent 52%),
+    radial-gradient(at 85% 80%, rgba(99, 102, 241, 0.18) 0px, transparent 55%),
+    linear-gradient(135deg, #f5f3ff 0%, #ede9fe 100%);
+}
+.dark .chat-bg-lavender {
+  background-color: #110d1b;
+  background-image:
+    radial-gradient(at 20% 20%, rgba(109, 40, 217, 0.26) 0px, transparent 52%),
+    radial-gradient(at 85% 80%, rgba(67, 56, 202, 0.24) 0px, transparent 55%);
+}
+
+.chat-bg-starlight {
+  background-color: #e9eef7;
+  background-image:
+    radial-gradient(rgba(30, 58, 138, 0.15) 1px, transparent 1px),
+    radial-gradient(at 50% 20%, rgba(59, 130, 246, 0.18) 0px, transparent 60%);
+  background-size: 20px 20px, 100% 100%;
+}
+.dark .chat-bg-starlight {
+  background-color: #070b14;
+  background-image:
+    radial-gradient(rgba(147, 197, 253, 0.18) 1px, transparent 1px),
+    radial-gradient(at 50% 20%, rgba(30, 64, 175, 0.28) 0px, transparent 60%);
+  background-size: 20px 20px, 100% 100%;
+}
+
+.chat-bg-amber {
+  background-color: #fbf5e9;
+  background-image:
+    radial-gradient(at 15% 20%, rgba(245, 158, 11, 0.2) 0px, transparent 52%),
+    radial-gradient(at 85% 80%, rgba(217, 119, 6, 0.16) 0px, transparent 55%),
+    linear-gradient(155deg, #fffbeb 0%, #fef3c7 100%);
+}
+.dark .chat-bg-amber {
+  background-color: #161209;
+  background-image:
+    radial-gradient(at 15% 20%, rgba(180, 83, 9, 0.26) 0px, transparent 52%),
+    radial-gradient(at 85% 80%, rgba(146, 64, 14, 0.22) 0px, transparent 55%);
+}
+
+/* Subtle custom scrollbars */
+.chat-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.chat-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.chat-scroll::-webkit-scrollbar-thumb {
+  background-color: rgba(148, 163, 184, 0.35);
+  border-radius: 9999px;
+}
+
+.dark .chat-scroll::-webkit-scrollbar-thumb {
+  background-color: rgba(148, 163, 184, 0.2);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

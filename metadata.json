@@ -1,0 +1,6 @@
+{
+  "name": "Noor — Personal Local Chat",
+  "description": "Private, local-first personal chat companion powered by your Gemini API key and customizable personas.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
